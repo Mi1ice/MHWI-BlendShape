@@ -24,11 +24,14 @@ bool write_equipment_vertices(unsigned slot, const std::vector<unsigned char>& s
     }
     auto* record = dst.bytes + prefix;
     std::memcpy(record, source.data(), source.size());
-    if (std::all_of(values.begin(), values.end(), [](float weight) { return weight == 0.f; }))
-        return true;
+    const auto active = [](float weight) { return weight != 0.f; };
+    const auto first = std::find_if(values.begin(), values.end(), active);
+    if (first == values.end()) return true;
+    const size_t begin_key = first - values.begin();
+    const size_t end_key = std::find_if(values.rbegin(), values.rend(), active).base() - values.begin();
     for (size_t i = 0; i < source.size() / stride; ++i) {
         std::array<float, 3> delta{};
-        for (size_t k = 0; k < keys.size(); ++k) {
+        for (size_t k = begin_key; k < end_key; ++k) {
             const auto& offset = keys[k].offset_at(i);
             for (size_t axis = 0; axis < 3; ++axis) delta[axis] += values[k] * offset[axis];
         }
