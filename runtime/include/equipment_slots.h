@@ -1,0 +1,3 @@
+#pragma once
+
+enum { MHWI_BODY = 0, MHWI_ARMS = 1, MHWI_WAIST = 2, MHWI_HEAD = 3, MHWI_LEGS = 4, MHWI_EQUIPMENT_SLOTS = 5 };

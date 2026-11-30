@@ -1,0 +1,11 @@
+EXPORTS
+    MHWI_EquipmentAt                    @5
+    MHWI_EquipmentFileError             @6
+    MHWI_EquipmentKeyName               @7
+    MHWI_EquipmentMesh                  @8
+    MHWI_EquipmentMeshStatus            @9
+    MHWI_EquipmentWear                  @10
+    MHWI_GetEquipmentKeyWeight          @12
+    MHWI_ReloadEquipmentPreviewChecked  @15
+    MHWI_SetEquipmentKey                @18
+    MHWI_SetEquipmentKeys               @19

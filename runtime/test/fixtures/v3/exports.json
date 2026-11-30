@@ -1,0 +1,156 @@
+[
+  {
+    "model": "pl/m_equip/pl001_0000/arm/mod/m_arm001_0000.mod3",
+    "output": "pl/m_equip/pl001_0000/arm/mod/m_arm-1.mhwishape",
+    "header": [
+      "MHWI_EQUIPMENT_V3",
+      "0",
+      "1",
+      "6",
+      "127920",
+      "0",
+      "185",
+      "11130",
+      "1314",
+      "7020",
+      "622704",
+      "141012",
+      "32",
+      "145fed9649bfd2a42f016c167c73a20536d271e799bfb0e5af92bddea4707ba7",
+      "32cceb2bb2259f604726cba4801c3e6990339a44258b6e19fe79251f7076a3c5",
+      "3"
+    ]
+  },
+  {
+    "model": "pl/f_equip/pl001_0000/leg/mod/f_leg001_0000.mod3",
+    "output": "pl/f_equip/pl001_0000/leg/mod/f_leg-1.mhwishape",
+    "header": [
+      "MHWI_EQUIPMENT_V3",
+      "0",
+      "1",
+      "6",
+      "0",
+      "0",
+      "633",
+      "2709",
+      "2964",
+      "12120",
+      "397440",
+      "91800",
+      "32",
+      "c25de611c308637fab2110f4c1d5d44f623fad7bcf50796613945194c2ba7cad",
+      "a7a742c93c1e09602b8580fa6bd9fb615bea11a7be410c5130130c6002b69fed",
+      "1"
+    ]
+  },
+  {
+    "model": "pl/m_equip/pl001_0000/arm/mod/m_arm001_0000.mod3",
+    "output": "pl/m_equip/pl001_0000/arm/mod/m_arm-0.mhwishape",
+    "header": [
+      "MHWI_EQUIPMENT_V3",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "1327",
+      "4920",
+      "622704",
+      "141012",
+      "40",
+      "9da64026ffcc153cc279a535e7d7af67674f93c1689be27c1af55c87d5888167",
+      "3cb0e06d623befd4b4177be848770fea09390efbc4f0668ee166a07fa94668ed",
+      "1"
+    ]
+  },
+  {
+    "model": "pl/f_equip/pl001_0000/helm/mod/f_helm001_0000.mod3",
+    "output": "pl/f_equip/pl001_0000/helm/mod/f_helm-0.mhwishape",
+    "header": [
+      "MHWI_EQUIPMENT_V3",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "1175",
+      "3573",
+      "178944",
+      "31872",
+      "32",
+      "48d89fdd533445a27411f095e9f0edb76cf98e1753565322de3961027c025ae1",
+      "6db17ac4ddd03f7bfb4c0c52336ac727c63c1c9dc99c54632a617b60bc1c7c95",
+      "1"
+    ]
+  },
+  {
+    "model": "pl/m_equip/pl001_0000/body/mod/m_body001_0000.mod3",
+    "output": "pl/m_equip/pl001_0000/body/mod/m_body-0.mhwishape",
+    "header": [
+      "MHWI_EQUIPMENT_V3",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "4529",
+      "16314",
+      "546600",
+      "88836",
+      "40",
+      "2bfc1b08da6cfcb3189aa61021362cb787b4d96cf01f07eb6bf769e0e115fd87",
+      "0d1d39beba420fe4401a450a93e53cf84c335d22b080f4448e7dce81ca9c0acc",
+      "1"
+    ]
+  },
+  {
+    "model": "pl/f_equip/pl001_0000/wst/mod/f_wst001_0000.mod3",
+    "output": "pl/f_equip/pl001_0000/wst/mod/f_wst-0.mhwishape",
+    "header": [
+      "MHWI_EQUIPMENT_V3",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "0",
+      "1470",
+      "4332",
+      "663680",
+      "124182",
+      "32",
+      "b5256bb56c8cee3873114b6fdb2946d6ce00d61154eb0a33406a3ddd68688c68",
+      "b2a3d6b926c6cb337364342415d601e8a59ab15218b6d95b85c09f069d669d05",
+      "1"
+    ]
+  },
+  {
+    "model": "pl/f_equip/pl030_0500/wst/mod/f_wst030_0500.mod3",
+    "output": "pl/f_equip/pl030_0500/wst/mod/f_wst-2.mhwishape",
+    "header": [
+      "MHWI_EQUIPMENT_V3",
+      "0",
+      "2",
+      "7",
+      "0",
+      "61582",
+      "44201",
+      "402627",
+      "5759",
+      "25722",
+      "3924608",
+      "932592",
+      "32",
+      "14025f3994f8f48c11039836ec3c371a2448abeba1c0ccd4e8c7215632ce49d1",
+      "fa48c50318d9bc9f628e92a68fa0660163d6d2c04d015426710efe8f51cf56a9",
+      "1"
+    ]
+  }
+]
