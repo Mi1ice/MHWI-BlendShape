@@ -1,4 +1,4 @@
-// Installed equipment catalogue, published before device observation starts.
+// Installed equipment catalogue, published before mesh resources are observed.
 namespace {
 using mhwi::equipment::EquipmentFileError;
 std::vector<EquipmentFileError> file_errors; // Published once, before equipment_reader_ready.

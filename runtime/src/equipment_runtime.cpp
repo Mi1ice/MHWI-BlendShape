@@ -1088,9 +1088,6 @@ DWORD WINAPI observe_existing_device(void*) {
         return 1;
     }
 
-    load_equipment_files(plugin);
-    equipment_reader_ready.store(true);
-
     const auto executable = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     const auto update = executable + 0x23931e0;
     constexpr unsigned char expected[] = {0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x05};
@@ -1126,9 +1123,12 @@ DWORD WINAPI observe_existing_device(void*) {
         }
         log("CBModel ring size=%llu\n", model_constants_size);
         tag_startup_root(executable, wrapper, device.Get());
+        // The game can create its body depth and color pipelines while shape files are loading.
+        const bool pipelines = CreatePipeline::install(device.Get(), create_pipeline);
+        load_equipment_files(plugin);
+        equipment_reader_ready.store(true);
         const bool mesh_resources_hooked = CreateCommitted::install(device.Get(), create_committed);
         const bool weight_buffer = !installed_equipment.previews.empty() && startup_root && initialize_weights(device.Get());
-        const bool pipelines = CreatePipeline::install(device.Get(), create_pipeline);
         const bool roots = CreateRoot::install(device.Get(), create_root);
         const bool installed = CreateList::install(device.Get(), create_list);
         // Native COPY lists use a different method table from DIRECT lists.
