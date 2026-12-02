@@ -35,7 +35,11 @@ struct Commands {
     void execute() {
         assert(SUCCEEDED(list->Close()));
         ID3D12CommandList* batch[]{list.Get()};
+#ifdef MHWI_RENDER_CANDIDATE
+        route::execute(queue.Get(),1,batch);
+#else
         submit(queue.Get(), 1, batch);
+#endif
         ComPtr<ID3D12Fence> done;
         assert(SUCCEEDED(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&done))));
         assert(SUCCEEDED(queue->Signal(done.Get(),1)) && SUCCEEDED(done->SetEventOnCompletion(1,nullptr)));
@@ -115,7 +119,11 @@ void setup_device(bool hardware) {
     desc.PrimitiveTopologyType=D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT;
     desc.SampleMask=UINT_MAX;
     desc.SampleDesc.Count=1;
+#ifdef MHWI_RENDER_CANDIDATE
+    assert(SUCCEEDED(create_pipeline(device.Get(),&desc,IID_PPV_ARGS(&pso))));
+#else
     assert(SUCCEEDED(device->CreateGraphicsPipelineState(&desc,IID_PPV_ARGS(&pso))));
+#endif
 }
 Target load_target(const fs::path& root, fs::path shape) {
     installed_equipment.native=root;
@@ -164,9 +172,10 @@ struct Result {
         assert(SUCCEEDED(readback->Map(0,nullptr,&mapped)));
         const auto* bytes=static_cast<const unsigned char*>(mapped);
         assert(field<uint64_t>(bytes)==UINT64(g.indices)*12);
+        std::vector<size_t> active;for(size_t k=0;k<expected.size();++k)if(expected[k])active.push_back(k);
         auto position=[&](unsigned v,unsigned axis) {
             double result=field<float>(src+size_t(v)*g.stride+4*axis);
-            for (size_t k=0; k<expected.size(); ++k)
+            for (size_t k:active)
                 result+=double(expected[k])*target->reference[(k*g.vertices+v)*3+axis];
             return result;
         };
@@ -186,7 +195,8 @@ struct Result {
     }
 };
 Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,std::vector<float> expected,
-              bool other=false, bool inspect_view=true, bool known_layout=true) {
+              bool other=false, bool inspect_view=true, bool known_layout=true,
+              void (*candidate)(List*,UINT,UINT,INT)=nullptr,bool inherited=false) {
     const auto& g=t.g;
     const auto& m=*t.model;
     auto* list=commands.list.Get();
@@ -206,10 +216,10 @@ Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,st
                                    mhwi::ShaderFamily::equipment_vertices,known_layout,depth5 ? 5u : 21u};
     assert(SUCCEEDED(pso->SetPrivateData(pipeline_tag,sizeof(meta),&meta)));
     set_pipeline(list,pso.Get());
-    const auto offset=g.vertex_data_offset_bytes-UINT64(g.index_base)*g.stride;
+    const auto offset=candidate ? g.stream_offset : g.vertex_data_offset_bytes-UINT64(g.index_base)*g.stride;
     D3D12_VERTEX_BUFFER_VIEW vb{m.vb.proof->address+offset,static_cast<UINT>(g.vb_bytes-offset),g.stride};
     D3D12_INDEX_BUFFER_VIEW ib{m.ib.proof->address,static_cast<UINT>(g.ib_bytes),DXGI_FORMAT_R16_UINT};
-    set_vertices(list,0,1,&vb);
+    if(!inherited)set_vertices(list,0,1,&vb);
     set_index(list,&ib);
     auto& state=lists[list];
     // The captured wrist uses depth slot 5. Color can arrive with a fresh
@@ -219,7 +229,8 @@ Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,st
     state.parameter21=model_constants_base+256*(other ? 7 : t.id.first);
     state.parameter5=state.parameter21;
     const auto before=state.candidates.size();
-    draw(list,g.indices,1,g.first_index,0,0);
+    if(candidate)candidate(list,g.indices,g.first_index,g.vertices_before);
+    else draw(list,g.indices,1,g.first_index,0,0);
     barrier.Transition.StateBefore=D3D12_RESOURCE_STATE_STREAM_OUT;
     barrier.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
     list->ResourceBarrier(1,&barrier);
@@ -443,4 +454,5 @@ int main(int argc,char** argv) {
         assert(frame_records.at(targets[4].id).weights==fixed[4]);
     }
     std::cout<<"PASS unknown layout native draw, resource destruction/rebuild, stale recorded wear and unchanged body\n";
+    return 0;
 }
