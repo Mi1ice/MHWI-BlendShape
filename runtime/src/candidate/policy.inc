@@ -9,7 +9,7 @@ private:
     }
     bool writable(unsigned slot,Id epoch) {
         auto& u=use.at(slot);
-        require(!failure,"admission_stopped");
+        require(!failure && (!globalStop || !globalStop->load()),"admission_stopped");
         if(u.epoch!=epoch || FAILED(device->GetDeviceRemovedReason())) {
             stop("unknown_resource_identity");throw std::runtime_error(failure);
         }
@@ -48,7 +48,7 @@ private:
         observedUpload(op.pin,point);
 #endif
         --service->working;
-        require(!failure,"admission_stopped");
+        require(!failure && (!globalStop || !globalStop->load()),"admission_stopped");
         return op.pin;
     }
 public:
@@ -56,7 +56,7 @@ public:
     // revision before this call. Monotonic birth/publication prevent resurrection.
     Demand freeze(Publisher p,Id publication,Revision asset,Weights weights) {
         std::lock_guard lock(mutex);
-        require(!failure,"admission_stopped");
+        require(!failure && (!globalStop || !globalStop->load()),"admission_stopped");
         require(p.manager && p.wear && p.load && p.unit && p.record && p.root<2 && pairing.owns(p),"invalid_source");
         require(p.generation>lastProduction && publication>lastPublication,"old_production");
         require(asset==pairing.asset,"stale_revision");
@@ -86,7 +86,7 @@ public:
     }
     WorkId prepare(Demand d,Publisher observed,Id prepareId,unsigned workers,std::span<const Birth> births) {
         std::unique_lock lock(mutex);
-        require(!failure,"admission_stopped");
+        require(!failure && (!globalStop || !globalStop->load()),"admission_stopped");
         auto* s=lookup(d);
         if(!s)refuse(nullptr,"expired_or_mismatched_ticket");
         if(d.source!=observed || !pairing.owns(observed))refuse(s,"observed_identity_mismatch");

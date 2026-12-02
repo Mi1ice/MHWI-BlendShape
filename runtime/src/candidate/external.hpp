@@ -23,6 +23,7 @@ class Adapter {
     struct Use {Id epoch{};unsigned recording{},forwarding{};std::array<Id,2> last{};};
     std::array<Use,3> use{};
     ComPtr<ID3D12Device> device;
+    const std::atomic<bool>* globalStop;
     const char* failure{};
     void stop(const char* why) noexcept {if(!failure) failure=why;}
     ExternalList* find(List* address) {
@@ -34,7 +35,7 @@ class Adapter {
         l={};
     }
 public:
-    Adapter(ID3D12Device* d,std::shared_ptr<const Asset> a,Pairing matched,std::ostream* trace=nullptr):storage(d,a,matched.asset,{},trace),pairing(matched),journal(trace),device(d){
+    Adapter(ID3D12Device* d,std::shared_ptr<const Asset> a,Pairing matched,std::ostream* trace=nullptr,const std::atomic<bool>* stopped=nullptr):storage(d,a,matched.asset,{},trace),pairing(matched),journal(trace),device(d),globalStop(stopped){
         for(auto& q:queues)hr(d->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&q.fence)),"external_fence");
     }
     bool ownsUpload(List* l) const {return l==storage.privateUploadList();}

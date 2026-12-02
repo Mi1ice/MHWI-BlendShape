@@ -121,6 +121,9 @@ int MHWI_SetEquipmentKeys(const MHWI_EquipmentWrite* writes, uint32_t count, uin
     if (failed_part) *failed_part = MHWI_EQUIPMENT_SLOTS;
     if (!writes || !count || !runtime_ready.load()) return MHWI_GROUP_REJECTED;
     refresh_equipment();
+#ifdef MHWI_RENDER_CANDIDATE
+    if(!route::accepting())return MHWI_GROUP_REJECTED;
+#endif
     TargetSet members;
     for (uint32_t i = 0; i < count; ++i) {
         const auto& [handle, mesh, key, weight] = writes[i];

@@ -26,6 +26,16 @@
 #include <string_view>
 #include "../include/equipment_api.h"
 #include "equipment_preview.h"
+#ifdef MHWI_RENDER_CANDIDATE
+#include <intrin.h>
+#include <safetyhook.hpp>
+#if __has_include(<renderdoc_app.h>)
+#define MHWI_CAPTURE_API
+#include <renderdoc_app.h>
+#endif
+#include "candidate/work_bridge.hpp"
+#include "candidate/stock_indices.hpp"
+#endif
 
 namespace {
 std::atomic<bool> runtime_ready{false};
@@ -305,6 +315,9 @@ using SetVertices = Method<44, void, List, UINT, UINT, const D3D12_VERTEX_BUFFER
 void remember_mesh_upload(List* list, ID3D12Resource* destination, UINT64 destination_offset,
                           ID3D12Resource* source, UINT64 source_offset, UINT64 bytes) {
     if (!destination || !mhwi::is_mesh_buffer(destination->GetDesc())) return;
+#ifdef MHWI_RENDER_CANDIDATE
+    if(std::none_of(mhwi::draw_geometry.begin(),mhwi::draw_geometry.end(),[&](const auto& g){return g.ib_bytes==destination->GetDesc().Width;}))return;
+#endif
     std::lock_guard lock(state_mutex);
     const auto resource = mesh_resources.find(destination->GetGPUVirtualAddress());
     if (resource == mesh_resources.end()) return;
@@ -346,9 +359,30 @@ using Indirect = Method<59, void, List, ID3D12CommandSignature*, UINT, ID3D12Res
 using Submit = Method<10, void, Queue, UINT, ID3D12CommandList* const*>;
 using Present = Method<8, HRESULT, IDXGISwapChain, UINT, UINT>;
 
-void reset_state(List* list, Pipeline* pipeline) {
+#ifdef MHWI_RENDER_CANDIDATE
+namespace route {
+using Close=Method<9,HRESULT,List>;
+constexpr GUID layoutTag{0x2c156cc9,0xedf7,0x4410,{0xaf,0x43,0x87,0x83,0x83,0x29,0xb1,0x69}};
+void STDMETHODCALLTYPE actual(List*,UINT,UINT,UINT,INT,UINT);
+void STDMETHODCALLTYPE execute(Queue*,UINT,ID3D12CommandList*const*);
+HRESULT STDMETHODCALLTYPE closeList(List*);
+uint64_t listGeneration(List*);
+void endList(List*,uint64_t);
+bool accepting();
+void stop(const char*);
+void status();
+}
+#endif
+void reset_state(List* list, Pipeline* pipeline
+#ifdef MHWI_RENDER_CANDIDATE
+                 ,std::optional<UINT64> previous={}
+#endif
+                 ) {
     std::lock_guard lock(state_mutex);
     auto& state = lists[list];
+#ifdef MHWI_RENDER_CANDIDATE
+    if(previous && state.recording!=*previous){route::stop("reset_generation_changed");return;}
+#endif
     const auto queue = state.last_queue;
     state = {};
     state.last_queue = queue;
@@ -359,8 +393,15 @@ void reset_state(List* list, Pipeline* pipeline) {
 }
 
 HRESULT STDMETHODCALLTYPE reset(List* list, ID3D12CommandAllocator* allocator, Pipeline* pipeline) {
+#ifdef MHWI_RENDER_CANDIDATE
+    auto previous=route::listGeneration(list);
+#endif
     const auto result = Reset::original(list)(list, allocator, pipeline);
+#ifdef MHWI_RENDER_CANDIDATE
+    if(SUCCEEDED(result)){route::endList(list,previous);reset_state(list,pipeline,previous);}
+#else
     if (SUCCEEDED(result)) reset_state(list, pipeline);
+#endif
     return result;
 }
 
@@ -373,6 +414,9 @@ ULONG STDMETHODCALLTYPE release_list(List* list) {
     }
     const auto references = Release::original(list)(list);
     if (!references && recording) {
+#ifdef MHWI_RENDER_CANDIDATE
+        route::endList(list,recording);
+#endif
         std::lock_guard lock(state_mutex);
         const auto entry = lists.find(list);
         if (entry != lists.end() && entry->second.recording == recording) lists.erase(entry);
@@ -855,7 +899,9 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT fla
         std::lock_guard lock(state_mutex);
         ++frame;
         refresh_equipment();
+#ifndef MHWI_RENDER_CANDIDATE
         sample_verified_draws();
+#endif
         for (auto entry = pending.begin(); entry != pending.end();) {
             if (entry->second.expired()) entry = pending.erase(entry);
             else ++entry;
@@ -866,6 +912,7 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT fla
     }
     const auto result = Present::original(chain)(chain, interval, flags);
     if (chain == observed_chain && (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET)) {
+
         {
             std::lock_guard lock(state_mutex);
             can_submit_weights = false;
@@ -887,6 +934,18 @@ using CreateCommitted = Method<27, HRESULT, ID3D12Device, const D3D12_HEAP_PROPE
                                const D3D12_RESOURCE_DESC*, D3D12_RESOURCE_STATES, const D3D12_CLEAR_VALUE*,
                                REFIID, void**>;
 
+#ifdef MHWI_RENDER_CANDIDATE
+using CreateQueue=Method<8,HRESULT,ID3D12Device,const D3D12_COMMAND_QUEUE_DESC*,REFIID,void**>;
+HRESULT STDMETHODCALLTYPE create_queue(ID3D12Device* device,const D3D12_COMMAND_QUEUE_DESC* desc,REFIID iid,void** out){
+    auto status=CreateQueue::original(device)(device,desc,iid,out);
+    if(SUCCEEDED(status) && out && *out){
+        ComPtr<Queue> q;
+        if(FAILED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&q))) ||
+           !Submit::install(q.Get(),route::execute))route::stop("unobserved_queue_interface");
+    }
+    return status;
+}
+#endif
 HRESULT STDMETHODCALLTYPE create_committed(ID3D12Device* device, const D3D12_HEAP_PROPERTIES* heap,
                                             D3D12_HEAP_FLAGS flags, const D3D12_RESOURCE_DESC* desc,
                                             D3D12_RESOURCE_STATES initial, const D3D12_CLEAR_VALUE* clear_value,
@@ -916,6 +975,23 @@ HRESULT STDMETHODCALLTYPE create_pipeline(ID3D12Device* device, const D3D12_GRAP
     if (SUCCEEDED(status) && desc && result && *result) {
         Pipeline* pipeline = nullptr;
         if (SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&pipeline)))) {
+#ifdef MHWI_RENDER_CANDIDATE
+            const auto& layout=desc->InputLayout;
+            bool previousSlotZero=false;UINT ok=0,positions=0;
+            for(UINT i=0;layout.pInputElementDescs && i<layout.NumElements;++i){
+                const auto& e=layout.pInputElementDescs[i];
+                if(e.SemanticName && !_stricmp(e.SemanticName,"POSITION") && e.SemanticIndex==0){
+                    ++positions;
+                    ok=e.InputSlot==0 && e.Format==DXGI_FORMAT_R32G32B32_FLOAT &&
+                       e.InputSlotClass==D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA && !e.InstanceDataStepRate &&
+                       (e.AlignedByteOffset==0 || (!previousSlotZero && e.AlignedByteOffset==D3D12_APPEND_ALIGNED_ELEMENT));
+                }
+                previousSlotZero|=e.InputSlot==0;
+            }
+            ok=ok && positions==1;
+            pipeline->SetPrivateData(route::layoutTag,sizeof(ok),&ok);
+            pipeline->Release();return status;
+#endif
             auto family = mhwi::ShaderFamily::standard;
             const auto pass = mhwi::classify_equipment_pipeline(*desc, family);
             if (pass != mhwi::EquipmentDrawPass::none) {
@@ -977,6 +1053,9 @@ HRESULT STDMETHODCALLTYPE create_list(ID3D12Device* device, UINT node, D3D12_COM
             const bool mesh_hooks = Release::install(list, release_list) && Reset::install(list, reset) &&
                 CopyBuffer::install(list, copy_buffer) && CopyResource::install(list, copy_resource);
             if (type != D3D12_COMMAND_LIST_TYPE_DIRECT || !mesh_hooks || !SetVertices::install(list, set_vertices)) {
+#ifdef MHWI_RENDER_CANDIDATE
+                if(type==D3D12_COMMAND_LIST_TYPE_DIRECT || !mesh_hooks)route::stop("incomplete_list_observers");
+#endif
                 list->Release();
                 return status;
             }
@@ -985,7 +1064,15 @@ HRESULT STDMETHODCALLTYPE create_list(ID3D12Device* device, UINT node, D3D12_COM
                 SetCbv::install(list, set_cbv) && SetIndex::install(list, set_index) &&
                 SetTargets::install(list, set_targets) && SetPredicate::install(list, set_predicate) &&
                 Bundle::install(list, execute_bundle) &&
-                Indirect::install(list, execute_indirect) && Draw::install(list, draw);
+                Indirect::install(list, execute_indirect) &&
+#ifdef MHWI_RENDER_CANDIDATE
+                route::Close::install(list,route::closeList) && Draw::install(list,route::actual);
+#else
+                Draw::install(list, draw);
+#endif
+#ifdef MHWI_RENDER_CANDIDATE
+            if(!installed)route::stop("incomplete_direct_recording_observers");
+#endif
             log("direct list=%p hooks=%d same_interface=%d\n", static_cast<void*>(list),
                 installed, static_cast<void*>(list) == *result);
             list->Release();
@@ -1074,6 +1161,9 @@ bool known_executable(const std::filesystem::path& path) {
 #include "equipment_files.inc"
 
 #include "equipment_startup.inc"
+#ifdef MHWI_RENDER_CANDIDATE
+#include "candidate/route.inc"
+#endif
 
 DWORD WINAPI observe_existing_device(void*) {
     wchar_t log_path[MAX_PATH];
@@ -1088,6 +1178,11 @@ DWORD WINAPI observe_existing_device(void*) {
         return 1;
     }
 
+#ifdef MHWI_RENDER_CANDIDATE
+    HMODULE pinned{};
+    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+        reinterpret_cast<LPCWSTR>(&observe_existing_device),&pinned))return 1;
+#endif
     const auto executable = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     const auto update = executable + 0x23931e0;
     constexpr unsigned char expected[] = {0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x05};
@@ -1115,6 +1210,7 @@ DWORD WINAPI observe_existing_device(void*) {
             device != nullptr, static_cast<void*>(swapchain_queue.Get()));
         if (!device) return 2;
 
+#ifndef MHWI_RENDER_CANDIDATE
         find_model_constants(executable, wrapper, device.Get());
         if (!model_constants_bytes) {
             if (!waiting_for_constants) log("waiting for mapped CBModel ring\n");
@@ -1123,12 +1219,19 @@ DWORD WINAPI observe_existing_device(void*) {
         }
         log("CBModel ring size=%llu\n", model_constants_size);
         tag_startup_root(executable, wrapper, device.Get());
+#endif
         // The game can create its body depth and color pipelines while shape files are loading.
         const bool pipelines = CreatePipeline::install(device.Get(), create_pipeline);
         load_equipment_files(plugin);
         equipment_reader_ready.store(true);
         const bool mesh_resources_hooked = CreateCommitted::install(device.Get(), create_committed);
+#ifdef MHWI_RENDER_CANDIDATE
+        const bool weight_buffer=!installed_equipment.previews.empty();
+        auto activeSubmit=route::execute;
+#else
+        auto activeSubmit=submit;
         const bool weight_buffer = !installed_equipment.previews.empty() && startup_root && initialize_weights(device.Get());
+#endif
         const bool roots = CreateRoot::install(device.Get(), create_root);
         const bool installed = CreateList::install(device.Get(), create_list);
         // Native COPY lists use a different method table from DIRECT lists.
@@ -1164,16 +1267,21 @@ DWORD WINAPI observe_existing_device(void*) {
         D3D12_COMMAND_QUEUE_DESC desc{};
         const bool submit_hook = present_hook &&
             SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&control_queue))) &&
-            Submit::install(control_queue.Get(), submit) &&
-            (!swapchain_queue || Submit::install(swapchain_queue.Get(), submit));
+            Submit::install(control_queue.Get(), activeSubmit) &&
+            (!swapchain_queue || Submit::install(swapchain_queue.Get(), activeSubmit));
         ComPtr<Queue> copy_queue;
         D3D12_COMMAND_QUEUE_DESC copy_desc{};
         copy_desc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
         const bool copy_hook = SUCCEEDED(device->CreateCommandQueue(&copy_desc, IID_PPV_ARGS(&copy_queue))) &&
-            Submit::install(copy_queue.Get(), submit);
+            Submit::install(copy_queue.Get(), activeSubmit);
+#ifdef MHWI_RENDER_CANDIDATE
+        const bool sources=route::accepting() && submit_hook && copy_hook && list && CreateQueue::install(device.Get(),create_queue) && route::install(executable);
+#else
+        constexpr bool sources=true;
+#endif
         {
             std::lock_guard lock(state_mutex);
-            can_submit_weights = submit_hook && weight_buffer && pipelines && roots && list
+            can_submit_weights = sources && submit_hook && weight_buffer && pipelines && roots && list
                 && copy_hook && mesh_resources_hooked
                 && copy_list_ready;
             runtime_ready.store(can_submit_weights);

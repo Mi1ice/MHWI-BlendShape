@@ -26,6 +26,9 @@ struct VerifiedMeshStream {
 
     std::map<size_t, std::vector<unsigned char>> record_vertices;
     std::set<size_t> record_indices;
+#ifdef MHWI_RENDER_CANDIDATE
+    bool pendingIndex{},ambiguousIndex{};
+#endif
     bool ready() const { return completion && completion->GetCompletedValue() == 1; }
 };
 
