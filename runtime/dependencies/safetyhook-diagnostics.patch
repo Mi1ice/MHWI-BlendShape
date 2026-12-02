@@ -1,0 +1,82 @@
+--- a/safetyhook.cpp
++++ b/safetyhook.cpp
+@@ -3,6 +3,8 @@
+ #define NOMINMAX
+ 
+ #include "safetyhook.hpp"
++#include "candidate/reservation_diagnostics.hpp"
++extern "C" void mhwi_attempt_result(const char*, void*, const safetyhook::InlineHook::Error*) noexcept;
+ 
+ 
+ //
+@@ -80,8 +82,28 @@
+ 
+ std::expected<Allocation, Allocator::Error> Allocator::allocate_near(
+     const std::vector<uint8_t*>& desired_addresses, size_t size, size_t max_distance) {
+-    std::scoped_lock lock{m_mutex};
+-    return internal_allocate_near(desired_addresses, size, max_distance);
++    mhwi_vm::Report observation{};
++    const bool watch = mhwi_vm::report && !desired_addresses.empty();
++    if (watch) {
++        observation.target = reinterpret_cast<uintptr_t>(desired_addresses.front());
++        observation.anchors = desired_addresses.size();
++        observation.size = size;
++        observation.distance = max_distance;
++        observation.granularity = system_info().allocation_granularity;
++    }
++    auto result = [&] {
++        std::scoped_lock lock{m_mutex};
++        struct Restore { mhwi_vm::Report* previous; ~Restore(){ mhwi_vm::collecting = previous; } };
++        Restore guard{mhwi_vm::collecting};
++        mhwi_vm::collecting = watch ? &observation : nullptr;
++        return internal_allocate_near(desired_addresses, size, max_distance);
++    }();
++    if (watch) {
++        if (result) observation.result = reinterpret_cast<uintptr_t>(result->data());
++        mhwi_vm::report(observation, result ? (observation.attempts ? "allocated" : "pool") :
++            (result.error() == Error::NO_MEMORY_IN_RANGE ? "NO_MEMORY_IN_RANGE" : "BAD_VIRTUAL_ALLOC"));
++    }
++    return result;
+ }
+ 
+ void Allocator::free(uint8_t* address, size_t size) {
+@@ -496,13 +518,17 @@
+ 
+     if (auto e9_result = e9_hook(allocator); !e9_result) {
+ #if SAFETYHOOK_ARCH_X86_64
++        mhwi_attempt_result("E9",target,&e9_result.error());
+         if (auto ff_result = ff_hook(allocator); !ff_result) {
++            mhwi_attempt_result("FF",target,&ff_result.error());
+             return ff_result;
+         }
++        mhwi_attempt_result("FF",target,nullptr);
++        if (mhwi_vm::prepared) mhwi_vm::prepared(target, "FF", m_trampoline.data(), m_original_bytes.size());
+ #elif SAFETYHOOK_ARCH_X86_32
+         return e9_result;
+ #endif
+-    }
++    } else if (mhwi_vm::prepared) mhwi_vm::prepared(target, "E9", m_trampoline.data(), m_original_bytes.size());
+ 
+     return {};
+ }
+@@ -1165,6 +1191,9 @@
+     }
+ 
+     auto* result = VirtualAlloc(address, size, MEM_COMMIT | MEM_RESERVE, protect);
++    const auto error = result ? 0u : static_cast<unsigned>(GetLastError());
++    if (auto* o = mhwi_vm::collecting) o->attempt({reinterpret_cast<uintptr_t>(address),
++        reinterpret_cast<uintptr_t>(result), size, error}, o->last.state == MEM_FREE && o->last.at == reinterpret_cast<uintptr_t>(address));
+ 
+     if (result == nullptr) {
+         return std::unexpected{OsError::FAILED_TO_ALLOCATE};
+@@ -1208,6 +1237,10 @@
+ std::expected<VmBasicInfo, OsError> vm_query(uint8_t* address) {
+     MEMORY_BASIC_INFORMATION mbi{};
+     auto result = VirtualQuery(address, &mbi, sizeof(mbi));
++    const auto error = result ? 0u : static_cast<unsigned>(GetLastError());
++    if (auto* o = mhwi_vm::collecting) o->query({reinterpret_cast<uintptr_t>(address),
++        reinterpret_cast<uintptr_t>(mbi.BaseAddress), reinterpret_cast<uintptr_t>(mbi.AllocationBase),
++        mbi.RegionSize, static_cast<unsigned>(mbi.State), error});
+ 
+     if (result == 0) {
+         return std::unexpected{OsError::FAILED_TO_QUERY};

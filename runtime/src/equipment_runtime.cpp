@@ -29,6 +29,7 @@
 #ifdef MHWI_RENDER_CANDIDATE
 #include <intrin.h>
 #include <safetyhook.hpp>
+#include "candidate/reservation_diagnostics.hpp"
 #if __has_include(<renderdoc_app.h>)
 #define MHWI_CAPTURE_API
 #include <renderdoc_app.h>
@@ -1413,6 +1414,18 @@ DWORD WINAPI observe_existing_device(void*) {
 }
 
 #include "equipment_api.inc"
+
+#ifdef MHWI_RENDER_CANDIDATE
+#include "candidate/reservation_report.inc"
+extern "C" void mhwi_attempt_result(const char* attempt,void* target,const safetyhook::InlineHook::Error* error) noexcept {
+    if(!error)startup::diagnostic("candidate hook attempt=%s target=%p result=ok\n",attempt,target);
+    else if(error->type==safetyhook::InlineHook::Error::BAD_ALLOCATION)
+        startup::diagnostic("candidate hook attempt=%s target=%p inline=%u allocator=%u\n",
+            attempt,target,unsigned(error->type),unsigned(error->allocator_error));
+    else startup::diagnostic("candidate hook attempt=%s target=%p inline=%u ip=%p\n",
+        attempt,target,unsigned(error->type),static_cast<void*>(error->ip));
+}
+#endif
 
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID process_exit) {
     if (reason == DLL_PROCESS_DETACH && process_exit) {

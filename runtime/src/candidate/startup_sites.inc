@@ -13,7 +13,9 @@ struct GameSites {
         return count==length ? startup::signature(step,rva,expected,actual,length) : startup::check(step,false);
     }
     auto create(Addr rva,safetyhook::MidHookFn fn) const {
-        return SafetyHookMid::create(reinterpret_cast<void*>(game+rva),fn);
+        auto h=SafetyHookMid::create(reinterpret_cast<void*>(game+rva),fn);
+        if(h)startup::diagnostic("candidate hook installed site=%llx enabled=%d saved_bytes=%zu\n",rva,int(h->enabled()),h->original_bytes().size());
+        return h;
     }
 };
 template<class Sites>

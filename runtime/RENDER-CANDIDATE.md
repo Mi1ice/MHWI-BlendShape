@@ -4,6 +4,22 @@
 
 ## 构建与复核
 
+本版保留 EXP-089 的 E9/FF 回执并新增 Windows 分配观测，**仍使用原搜索策略**。两个真实 Windows 宿主均证实原库可能返回 NO_MEMORY_IN_RANGE，而该窗口实际可预约。没有修复游戏位点安装，也没有相邻 +11 的真实补丁范围验收。仅供诊断代码复审。
+
+输入清单 `runtime/src/candidate/dependency-lock.json` 固定原始 SafetyHook、Zydis 文件及差异摘要。`runtime/dependencies/prepare.ps1` 在每个输出目录复制六个上游文件、应用补丁并校验生成的源码。共享依赖保持不变。干净输出应产生相同 DLL；只修改准备逻辑时也应重新核对。
+
+```powershell
+./runtime/build-candidate.ps1 -Output ./build/exp092-review
+./runtime/test/owned-hook/run.ps1 -Build ./build/exp092-review -Output ./build/exp092-tests
+./tools/test/candidate-close.ps1 -Output ./build/exp092-close-test
+```
+
+宿主从同一组诊断构建对象链接，验证普通自有函数的 E9、单独测试对象触发的真实 FF、两种失败对照、普通不可执行预约。测试注入不进入 DLL。日志中 `hook prepared` 记录准备方式、跳板地址和保存长度；`hook installed` 在生产创建返回后记录该位点的启用状态。渲染就绪仍以启动终态为准。
+
+`near` 记录每次有距离限制的分配。前 8 次查询、前 8 次系统申请保存明细，超出时标记 truncated，计数继续。checked_legal 仅计实际走到申请、通过原距离检查且粒度及区域大小均合适的候选，不统计跳过的地址。内层收集不做 I/O，外层释放分配器锁后才写日志。空闲区域的 AllocationBase 是原始观测，不能把它当作区间起点。library_result 记录库的终态，query_failures、allocation_failures 和对应 Win32 字段区分系统调用失败。
+
+现场收尾使用 `./tools/candidate-close.ps1 -SessionDir <本次现场目录>`，需要同一目录的 process.json、session.json 与 runtime.log。它核对 PID、映像路径和创建时刻的 UTC ticks。close-finish.json 与 close-status.json 分别记录 not_sent、sent 或 unknown，handled 另记处理回执。回执迟到时用同一目录恢复，已发送或结局不明的 finish 不会再发。归档的 EXP-091 脚本保留历史原貌。
+
 在带 x64 MSVC、Windows SDK 的开发者 PowerShell 中，从本仓库根运行以下命令。默认产物在 `build/render-candidate`。正式构建入口仍是 `runtime/build-equipment.ps1`。
 
 ```powershell

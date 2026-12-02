@@ -43,5 +43,11 @@
       "name": "Zydis.h",
       "sha256": "0012d639a791c92ddd127bd59861aff9aa5105ada88f1c307ba58998ed4f2e02"
     }
-  ]
+  ],
+  "candidate_patch": {
+    "file": "safetyhook-diagnostics.patch",
+    "sha256": "169585cea9593c44d61ee741d7c41c1b4821bacf62c2ceac85ab5ed33c2a2dea",
+    "source": "safetyhook.cpp",
+    "result_sha256": "423a3d684fc3dd85ac1f56ffb0365bd844ab16fd02d33cd87c983dd8ce716a18"
+  }
 }
