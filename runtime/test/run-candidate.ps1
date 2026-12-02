@@ -34,6 +34,8 @@ try {
         $code=$LASTEXITCODE;Get-Content "$out/$name.log";if($code){throw "$name failed ($code)"}
     }
     $fixtures="$out/fixtures"
+    & $Python "$PSScriptRoot/candidate_reload.py" "$out/candidate_draws.exe" "$fixtures/chainmail" $out
+    if($LASTEXITCODE){throw 'candidate public reload'}
     Check chainmail "$fixtures/chainmail" @(Get-ChildItem "$fixtures/chainmail" -Recurse -Filter '*.mhwishape'|Select-Object -ExpandProperty FullName)
     $previous=$env:MHWI_WARP_MISSING
     try {$env:MHWI_WARP_MISSING='1';Check missing "$fixtures/chainmail" @(Get-ChildItem "$fixtures/chainmail" -Recurse -Filter '*.mhwishape'|Select-Object -ExpandProperty FullName)}

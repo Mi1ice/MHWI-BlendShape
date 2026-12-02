@@ -70,8 +70,8 @@ std::ofstream sessionLog(Id load,Id wear,Id preview,DrawTarget target){
     std::ofstream stream(path,std::ios::app);b0::require(stream.is_open(),"pool_log_not_writable");stream<<std::unitbuf;return stream;
 }
 struct Session {
-    b1::Pairing id;DrawTarget target; Natural model;size_t geometryId;
-    std::shared_ptr<const b0::Asset> input;
+    const b1::Pairing id;DrawTarget target; Natural model;size_t geometryId;
+    const std::shared_ptr<const b0::Asset> input;
     std::ofstream events;
     b1::Adapter pool;live_work::Bridge jobs;
     Session(b1::Pairing p,DrawTarget k,Natural n,size_t index,std::shared_ptr<const b0::Asset> a,ID3D12Device* d):

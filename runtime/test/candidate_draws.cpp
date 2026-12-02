@@ -27,10 +27,8 @@ void wait(Queue* q){
     require(SUCCEEDED(q->Signal(fence.Get(),1)) && SUCCEEDED(fence->SetEventOnCompletion(1,nullptr)) && fence->GetCompletedValue()==1,"queue completion");
 }
 struct Round {uint64_t gen;std::vector<Ticket> tickets;std::vector<std::vector<float>> wanted;};
-Round prepareRound(const std::vector<Target>& ts,uint64_t gen,float weight){
-    Round round{gen};
-    for(auto& t:ts){std::vector<float> values(t.key_count);for(size_t k=0;k<values.size();++k)values[k]=weight/(k+1);if(selectedKeys.contains(t.id)){std::fill(values.begin(),values.end(),0.f);values.at(selectedKeys.at(t.id))=weight;}round.wanted.push_back(values);}
-    write(ts,round.wanted);
+Round freezeRound(const std::vector<Target>& ts,uint64_t gen,std::vector<std::vector<float>> wanted){
+    Round round{gen,{},std::move(wanted)};
     route::freeze(0x12,gen,unsigned(gen%2));
     require(!route::halted,"freeze");
     for(const auto& t:ts){
@@ -42,7 +40,8 @@ Round prepareRound(const std::vector<Target>& ts,uint64_t gen,float weight){
         Ticket v{};v.selection=v.birth=++test::births;v.generation=gen;v.slot=unsigned(gen%2);
         v.unit=found->unit;v.outer=found->outer;v.record=record;v.version=found->content;v.prepare=gen;v.publication=gen;
         v.range={t.g.indices,t.g.first_index,t.g.vertices_before,t.g.stride,t.g.stream_offset};
-        require(bool(v.version)==bool(weight),"frozen weight");
+        const auto& weights=round.wanted.at(round.tickets.size());
+        require(bool(v.version)==std::any_of(weights.begin(),weights.end(),[](float w){return w!=0;}),"frozen weight");
         on_publish(0x12,gen,v);round.tickets.push_back(v);
         if(found->session){auto& pool=found->session->pool;auto end=GetTickCount64()+5000;
             for(;;){auto s=pool.closeout();if(s.uploadLast!=UINT64_MAX && s.uploadDone!=UINT64_MAX && s.uploadDone>=s.uploadLast)break;
@@ -51,9 +50,15 @@ Round prepareRound(const std::vector<Target>& ts,uint64_t gen,float weight){
     route::decideKnown(route::groups[gen%route::groups.size()]);
     on_ready(0x12,gen,gen,1,round.tickets);require(!route::halted,"prepare");return round;
 }
-void render(const std::vector<Target>& ts,const Round& r,Queue* second){
+Round prepareRound(const std::vector<Target>& ts,uint64_t gen,float weight){
+    std::vector<std::vector<float>> wanted;
+    for(auto& t:ts){std::vector<float> values(t.key_count);for(size_t k=0;k<values.size();++k)values[k]=weight/(k+1);if(selectedKeys.contains(t.id)){std::fill(values.begin(),values.end(),0.f);values.at(selectedKeys.at(t.id))=weight;}wanted.push_back(values);}
+    write(ts,wanted);return freezeRound(ts,gen,std::move(wanted));
+}
+void render(const std::vector<Target>& ts,const Round& r,Queue* second,const std::function<void(size_t)>& beforeMember={}){
     Commands cmd;std::vector<Result> results;std::vector<std::pair<ComPtr<ID3D12Resource>,b0::Bytes>> full;
     for(size_t i=0;i<ts.size();++i){
+        if(beforeMember)beforeMember(i);
         const auto& t=ts[i];current=r.tickets[i];
         auto before=route::draws.load();
         results.push_back(record(cmd,t,mhwi::EquipmentDrawPass::depth,r.wanted[i],false,false,true,invoke));
@@ -97,6 +102,38 @@ void render(const std::vector<Target>& ts,const Round& r,Queue* second){
     require(SUCCEEDED(cmd.allocator->Reset()) && SUCCEEDED(reset(cmd.list.Get(),cmd.allocator.Get(),nullptr)),"successful reset");
     require(SUCCEEDED(route::closeList(cmd.list.Get())),"empty close");
 }
+void reloadRound(const Target& target,const fs::path& shape,Queue* second,bool afterFirst){
+    const auto [part,mesh]=target.id;
+    require(target.key_count==2,"reload fixture keys");
+    MHWI_EquipmentInfo info{};require(MHWI_EquipmentAt(part,&info),"initial handle");
+    const auto handle=info.generation,wear=MHWI_EquipmentWear(handle);
+    const std::vector<float> oldWeights{.25f,.5f},newWeights{.75f,.5f};
+    MHWI_EquipmentWrite initial[]={{handle,mesh,0,oldWeights[0]},{handle,mesh,1,oldWeights[1]}};
+    require(MHWI_SetEquipmentKeys(initial,2,nullptr)==MHWI_GROUP_ACCEPTED,"initial public weights");
+    std::vector<Target> oldTargets{target,target},newTargets{target};
+    std::ifstream ref(shape.parent_path()/"next.f32",std::ios::binary);
+    auto& values=newTargets.front().reference;
+    require(bool(ref.read(reinterpret_cast<char*>(values.data()),values.size()*sizeof(float))),"new independent reference");
+    auto old=freezeRound(oldTargets,11,{oldWeights,oldWeights});
+    auto oldSession=route::resolve(old.tickets.front());Round next{};
+    render(oldTargets,old,second,[&](size_t i){
+        if(i!=size_t(afterFirst))return;
+        fs::copy_file(shape.parent_path()/"next.fixture",shape,fs::copy_options::overwrite_existing);
+        require(MHWI_ReloadEquipmentPreviewChecked(handle,mesh)==MHWI_PREVIEW_LOADED,"public reload");
+        std::cout<<"public reload succeeded after "<<i<<" old members\n"<<std::flush;
+        require(MHWI_EquipmentAt(part,&info) && info.generation!=handle && MHWI_EquipmentWear(info.generation)==wear,"refresh selection");
+        for(unsigned k=0;k<2;++k){float retained{};
+            require(MHWI_GetEquipmentKeyWeight(info.generation,mesh,k,&retained) && retained==oldWeights[k],"retained weight");}
+        require(MHWI_SetEquipmentKey(info.generation,mesh,0,newWeights[0]),"fresh public weight");
+        next=freezeRound(newTargets,12,{newWeights});
+        auto fresh=route::resolve(next.tickets.front());
+        require(oldSession && fresh && fresh!=oldSession && fresh->id.preview>oldSession->id.preview,"distinct frozen revisions");
+    });
+    render(newTargets,next,second);
+    for(auto& cell:route::sessions)if(auto s=cell.load())require(s->pool.closeout().complete && !s->pool.reason(),"final reload leases");
+    require(route::accepting() && route::draws==3,"reload continuity");
+    std::cout<<"PASS reload old_members=2 next_members=1 inherited_stock=3 queues=2 full_vb=3 final_complete=1\n";
+}
 }
 int main(int argc,char** argv){
     using namespace test;
@@ -119,6 +156,10 @@ int main(int argc,char** argv){
             auto& cat=t.id.first?attachments[t.id.first-1]:catalogue;
             cat.snapshot.model=n.model;cat.snapshot.records=n.records;cat.snapshot.count=n.count;cat.snapshot.source=n.vb;
         }
+    }
+    if(const char* timing=std::getenv("MHWI_WARP_RELOAD")){
+        require(targets.size()==1,"one staged reload target");output=GetStdHandle(STD_ERROR_HANDLE);
+        reloadRound(targets.front(),argv[2],second.Get(),std::string_view(timing)=="after-first");return 0;
     }
     auto old=prepareRound(targets,1,.25f),next=prepareRound(targets,2,.75f);
     render(targets,old,second.Get());render(targets,next,second.Get());

@@ -24,9 +24,11 @@ ID3D12Resource* recordDraw(List* l,UINT count,UINT instances,UINT start,INT base
         auto n=natural(s->model.model);b0::require(n.load==s->id.load && n.ib==s->model.ib,"stale_model");
         {std::lock_guard held(state_mutex);refresh_equipment();
          const auto& cat=equipment_catalogue(s->target.first);
-         const auto* preview=installed_equipment.find(cat,s->target.second,s->target.first);
+         // resolve() selected the group's frozen session. A successful author reload
+         // changes future freezes; only the live wear/record must still match here.
          b0::require(cat.generation==s->id.wear && cat.snapshot.owner==s->id.unit &&
-             cat.snapshot.model==s->model.model && preview && preview->revision==s->id.preview,"stale_wear_or_author");
+             cat.snapshot.model==n.model && cat.snapshot.source==n.vb && cat.snapshot.records==n.records &&
+             s->target.second<cat.records.size() && cat.records[s->target.second]==s->input->mesh.geometry.record,"stale_wear_or_record");
          auto it=lists.find(l);b0::require(it!=lists.end(),"missing_list");auto& st=it->second;
          stock=st.vertex;indices=st.index;recording=st.recording;
          auto view=mhwi::record_view(s->input->mesh.geometry,stock,indices,count,start,base);
