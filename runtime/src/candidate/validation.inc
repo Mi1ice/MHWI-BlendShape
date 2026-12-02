@@ -1,5 +1,6 @@
 bool accepting(){return !halted && !finishing && !d1_lineage::faulted;}
 void status(){
+    startupStatus("startup_status");
     unsigned active=0;bool complete=true;
     for(size_t i=0;i<sessions.size();++i)if(auto s=sessions[i].load()){
         ++active;
@@ -67,24 +68,56 @@ struct CaptureRequest {
 #endif
     }
 };
-DWORD WINAPI validation(void*){
-    const wchar_t* names[]={L"status",L"capture",L"finish"};HANDLE events[3]{};
-    for(unsigned i=0;i<3;++i){wchar_t name[128];swprintf_s(name,L"Local\\MHWI-Candidate-%lu-%s",GetCurrentProcessId(),names[i]);
-        events[i]=CreateEventW(nullptr,FALSE,FALSE,name);if(!events[i]){log("candidate validation unavailable\n");return 1;}}
+struct ControlSystem {
+    static HANDLE thread(LPTHREAD_START_ROUTINE run){return CreateThread(nullptr,0,run,nullptr,0,nullptr);}
+    static HANDLE event(const wchar_t* name){return CreateEventW(nullptr,FALSE,FALSE,name);}
+};
+template<class System> DWORD WINAPI validation(void*){
+    const wchar_t* names[]={L"status",L"capture",L"finish"};
+    const char* steps[]={"control_event_status","control_event_capture","control_event_finish"};
+    HANDLE events[3]{};
+    for(unsigned i=0;i<3;++i){
+        wchar_t name[128];swprintf_s(name,L"Local\\MHWI-Candidate-%lu-%s",GetCurrentProcessId(),names[i]);
+        events[i]=System::event(name);
+        if(!events[i])startup::win32(steps[i],GetLastError());
+        if(!startup::check(steps[i],events[i]!=nullptr)){
+            for(unsigned j=0;j<i;++j)CloseHandle(events[j]);
+            for(unsigned j=i+1;j<3;++j)startup::skipped(steps[j]);
+            startup::control.store(-1);startup::control.notify_all();
+            return 1;
+        }
+    }
+    startup::control.store(1);startup::control.notify_all();
+    // A client may open an event during initialization. Answer only after the terminal state is published.
+    startup::complete.wait(false);
     CaptureRequest request;
     for(;;){
         auto idx=WaitForMultipleObjects(3,events,FALSE,(finishing || request.deadline)?1000:INFINITE);
         if(idx==WAIT_OBJECT_0+2)finishing=true;
-        else if(idx==WAIT_OBJECT_0+1)request.start();
+        else if(idx==WAIT_OBJECT_0+1){
+            if(runtime_ready)request.start();
+            else log("candidate capture requested=0 frames=2 reason=runtime_not_ready\n");
+        }
         else if(idx==WAIT_OBJECT_0)log("candidate status requested\n");
-        else if(idx!=WAIT_TIMEOUT)return 1;
+        else if(idx!=WAIT_TIMEOUT){
+            if(idx==WAIT_FAILED)startup::win32("control_wait",GetLastError());
+            startup::check("control_wait",false);
+            {std::lock_guard lock(state_mutex);can_submit_weights=false;runtime_ready=false;}
+            startup::control=-1;
+            for(auto event:events)CloseHandle(event);
+            startupStatus("control_stopped");
+            return 1;
+        }
         request.poll();
         status();
     }
 }
-void startValidation(){
-    wchar_t v[4];verbose=GetEnvironmentVariableW(L"MHWI_CANDIDATE_TRACE",v,4)==1 && v[0]==L'1';
-    reuseEnabled=GetEnvironmentVariableW(L"MHWI_CANDIDATE_REUSE",v,4)==1 && v[0]==L'1';
-    log("candidate validation reuse=%d trace=%d\n",int(reuseEnabled.load()),int(verbose.load()));
-    auto thread=CreateThread(nullptr,0,validation,nullptr,0,nullptr);if(thread)CloseHandle(thread);
+template<class System=ControlSystem> bool startValidation(){
+    startup::diagnostic("candidate control_service entered=1\n");
+    auto thread=System::thread(validation<System>);
+    if(!thread)startup::win32("CreateThread.control",GetLastError());
+    if(!startup::check("control_thread",thread!=nullptr)){startup::control=-1;return false;}
+    CloseHandle(thread);
+    startup::control.wait(0);
+    return startup::check("control_events",startup::control.load()==1);
 }

@@ -1,5 +1,5 @@
 std::array<SafetyHookMid,7> probes;
-bool install(Addr exe) {
+template<class Sites> bool install(Addr exe,Sites& io) {
     game=exe;
     struct Site {Addr offset;const char* signature;size_t length;void(*fn)(SafetyHookContext&);};
     const Site sites[]={
@@ -10,12 +10,10 @@ bool install(Addr exe) {
         {0x222e937,"\x41\x0f\xb7\x47\x06\x4c\x8b\xc3",8,selectRecord},
         {0x222ec5e,"\x48\x8b\x9d\xb0\x00\x00\x00\x0f",8,leave},
         {0x259d7f0,"\x8b\x57\x40\x4c\x8b\x11\xc7\x44",8,drawSite}};
-    for(auto& x:sites) if(std::memcmp(reinterpret_cast<const void*>(game+x.offset),x.signature,x.length)){
-        log("unsupported site=%llx",x.offset);return false;}
-    if (!d1_lineage::install()) return false;
-    for(size_t i=0;i<std::size(sites);++i){
-        probes[i]=safetyhook::create_mid(reinterpret_cast<void*>(game+sites[i].offset),sites[i].fn);
-        if(!probes[i]) {log("unavailable site=%llx",sites[i].offset);return false;}
-    }
-    startValidation();d1_lineage::begin();return true;
+    for(const auto& x:sites)if(!io.matches("route_signature",x.offset,x.signature,x.length))return false;
+    if(!startup::check("lineage_install",d1_lineage::install(io)))return false;
+    for(size_t i=0;i<std::size(sites);++i)
+        if(!installMid(io,"route_hook",sites[i].offset,sites[i].fn,probes[i]))return false;
+    d1_lineage::begin();
+    return true;
 }

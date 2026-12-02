@@ -574,7 +574,7 @@ static Ticket take_draw(SafetyHookContext& c) {
     }
     fault("expired_dispatch",t.entry);return {};
 }
-static bool install() {
+template<class Sites> static bool install(Sites& io) {
     struct Site {Addr rva; const char* signature; void(*call)(SafetyHookContext&);};
     const Site sites[]={
         {0x23c9d7d,"\x48\x8b\xd8\x83\x20\xe1\x83\x08",allocation},
@@ -601,13 +601,9 @@ static bool install() {
         {0x2298705,"\x48\x8b\x07\x48\x8d\x54\x24\x20",dispatch},
     };
     static_assert(std::size(sites)==hooks.size());
-    for(const auto& s:sites) if(std::memcmp(reinterpret_cast<void*>(game+s.rva),s.signature,8)) {
-        trace("d1_lineage_unsupported site=%llx",s.rva);return false;
-    }
-    for(size_t i=0;i<std::size(sites);++i) {
-        hooks[i]=safetyhook::create_mid(reinterpret_cast<void*>(game+sites[i].rva),sites[i].call);
-        if(!hooks[i]) {trace("d1_lineage_install_failed site=%llx",sites[i].rva);return false;}
-    }
+    for(const auto& s:sites)if(!io.matches("lineage_signature",s.rva,s.signature,8))return false;
+    for(size_t i=0;i<std::size(sites);++i)
+        if(!installMid(io,"lineage_hook",sites[i].rva,sites[i].call,hooks[i]))return false;
     return true;
 }
 }

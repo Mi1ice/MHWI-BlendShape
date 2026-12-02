@@ -11,8 +11,12 @@ try {
     if($LASTEXITCODE){throw 'stock fixture staging'}
     & cl.exe /nologo /std:c++latest /utf-8 /EHsc /MT /O2 /fp:precise /DNOMINMAX /Zc:char8_t- "/I$dep" "/I$PSScriptRoot/../src" "/I$env:ProgramFiles/RenderDoc" "$PSScriptRoot/candidate_draws.cpp" "$buildDir/safetyhook.obj" "$buildDir/Zydis.obj" bcrypt.lib dxgi.lib d3d12.lib d3dcompiler.lib /Fe:candidate_draws.exe
     if($LASTEXITCODE){throw 'candidate host compilation'}
-    & cl.exe /nologo /std:c++latest /utf-8 /EHsc /MT /O2 /DNOMINMAX /Zc:char8_t- "/I$dep" "/I$PSScriptRoot/../src" "/I$env:ProgramFiles/RenderDoc" "$PSScriptRoot/candidate_control.cpp" "$buildDir/safetyhook.obj" "$buildDir/Zydis.obj" bcrypt.lib d3d12.lib /Fe:candidate_control.exe
+    & cl.exe /nologo /std:c++latest /utf-8 /EHsc /MT /O2 /DNOMINMAX /Zc:char8_t- "/I$dep" "/I$PSScriptRoot/../src" "/I$env:ProgramFiles/RenderDoc" "$PSScriptRoot/candidate_control.cpp" "$buildDir/safetyhook.obj" "$buildDir/Zydis.obj" bcrypt.lib dxgi.lib d3d12.lib /Fe:candidate_control.exe
     if($LASTEXITCODE){throw 'validation control host compilation'}
+    & "$PSScriptRoot/candidate_startup.ps1" -HostExe "$out/candidate_control.exe" -Output $out
+    $shell=(Get-Process -Id $PID).Path
+    & $shell -NoProfile -File "$PSScriptRoot/candidate_dll_preflight.ps1" -Dll "$buildDir/MHWI-BlendShape.dll" -Log "$out/dll-startup.log"
+    if($LASTEXITCODE){throw 'delivered DLL startup'}
     $log="$out/control.log"
     $process=Start-Process "$out/candidate_control.exe" -ArgumentList ('"'+$log+'"') -PassThru -WindowStyle Hidden
     $limit=[DateTime]::UtcNow.AddSeconds(10)

@@ -59,9 +59,25 @@ void log(const char* format, Args... args) {
     }
 }
 
+#ifdef MHWI_RENDER_CANDIDATE
+#include "candidate/startup_diagnostics.inc"
+#else
+namespace startup {
+bool check(const char*,bool ok){return ok;}
+bool hr(const char*,HRESULT value){return SUCCEEDED(value);}
+bool skipped(const char*){return false;}
+}
+#endif
+
 bool replace(void** slot, void* next) {
     DWORD protection;
-    if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection)) return false;
+    if (!VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection)) {
+#ifdef MHWI_RENDER_CANDIDATE
+        const auto error=GetLastError();
+        startup::diagnostic("candidate hook VirtualProtect slot=%p win32=%lu\n",static_cast<void*>(slot),error);
+#endif
+        return false;
+    }
     InterlockedExchangePointer(slot, next);
     VirtualProtect(slot, sizeof(*slot), protection, &protection);
     return true;
@@ -940,7 +956,9 @@ HRESULT STDMETHODCALLTYPE create_queue(ID3D12Device* device,const D3D12_COMMAND_
     auto status=CreateQueue::original(device)(device,desc,iid,out);
     if(SUCCEEDED(status) && out && *out){
         ComPtr<Queue> q;
-        if(FAILED(static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&q))) ||
+        const auto query=static_cast<IUnknown*>(*out)->QueryInterface(IID_PPV_ARGS(&q));
+        if(FAILED(query))startup::diagnostic("candidate queue_interface hr=0x%08lx\n",static_cast<unsigned long>(query));
+        if(FAILED(query) ||
            !Submit::install(q.Get(),route::execute))route::stop("unobserved_queue_interface");
     }
     return status;
@@ -1048,7 +1066,15 @@ HRESULT STDMETHODCALLTYPE create_list(ID3D12Device* device, UINT node, D3D12_COM
         || type == D3D12_COMMAND_LIST_TYPE_COPY || type == D3D12_COMMAND_LIST_TYPE_COMPUTE
     )) {
         List* list = nullptr;
-        if (SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&list)))) {
+        const auto query=static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&list));
+#ifdef MHWI_RENDER_CANDIDATE
+        if(FAILED(query)){
+            startup::diagnostic("candidate list_interface type=%u hr=0x%08lx\n",unsigned(type),static_cast<unsigned long>(query));
+            if(!startup::complete)startup::check("list_interface",false);
+            route::stop("unobserved_list_interface");
+        }
+#endif
+        if (SUCCEEDED(query)) {
             reset_state(list, pipeline);
             const bool mesh_hooks = Release::install(list, release_list) && Reset::install(list, reset) &&
                 CopyBuffer::install(list, copy_buffer) && CopyResource::install(list, copy_resource);
@@ -1142,18 +1168,36 @@ bool known_executable(const std::filesystem::path& path) {
     };
     const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
                                     nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return false;
+    if (file == INVALID_HANDLE_VALUE) {
+#ifdef MHWI_RENDER_CANDIDATE
+        startup::win32("CreateFileW.exe",GetLastError());
+#endif
+        return false;
+    }
     LARGE_INTEGER size;
-    const bool sized = GetFileSizeEx(file, &size) && size.QuadPart > 0 && size.QuadPart <= ULONG_MAX;
+    const bool got_size=GetFileSizeEx(file,&size)!=FALSE;
+#ifdef MHWI_RENDER_CANDIDATE
+    if(!got_size)startup::win32("GetFileSizeEx",GetLastError());
+#endif
+    const bool sized = got_size && size.QuadPart > 0 && size.QuadPart <= ULONG_MAX;
     const HANDLE mapping = sized ? CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr) : nullptr;
+#ifdef MHWI_RENDER_CANDIDATE
+    if(sized && !mapping)startup::win32("CreateFileMappingW",GetLastError());
+#endif
     CloseHandle(file);
     if (!mapping) return false;
     void* bytes = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+#ifdef MHWI_RENDER_CANDIDATE
+    if(!bytes)startup::win32("MapViewOfFile",GetLastError());
+#endif
     CloseHandle(mapping);
     if (!bytes) return false;
     unsigned char digest[sizeof(expected)];
     const auto result = BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, static_cast<PUCHAR>(bytes),
                                     static_cast<ULONG>(size.QuadPart), digest, sizeof(digest));
+#ifdef MHWI_RENDER_CANDIDATE
+    if(result<0)startup::diagnostic("candidate startup BCryptHash ntstatus=0x%08lx\n",static_cast<unsigned long>(result));
+#endif
     UnmapViewOfFile(bytes);
     return result >= 0 && !std::memcmp(digest, expected, sizeof(expected));
 }
@@ -1165,34 +1209,143 @@ bool known_executable(const std::filesystem::path& path) {
 #include "candidate/route.inc"
 #endif
 
-DWORD WINAPI observe_existing_device(void*) {
-    wchar_t log_path[MAX_PATH];
-    const auto length = GetEnvironmentVariableW(L"MHWI_OBSERVER_LOG", log_path, ARRAYSIZE(log_path));
-    if (length && length < ARRAYSIZE(log_path)) {
-        output = CreateFileW(log_path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
-                             FILE_ATTRIBUTE_NORMAL, nullptr);
+bool startupList(ID3D12Device* device,D3D12_COMMAND_LIST_TYPE type,bool installed,
+                 ComPtr<ID3D12CommandAllocator>& allocator,ComPtr<List>& list){
+    const bool copy=type==D3D12_COMMAND_LIST_TYPE_COPY;
+    const auto allocStep=copy?"copy_allocator":"direct_allocator";
+    const auto listStep=copy?"copy_list":"direct_list";
+    const auto closeStep=copy?"copy_list_close":"direct_list_close";
+    const bool allocated=installed?startup::hr(allocStep,device->CreateCommandAllocator(type,IID_PPV_ARGS(&allocator)))
+                                  :startup::skipped(allocStep);
+    const bool created=allocated?startup::hr(listStep,device->CreateCommandList(0,type,allocator.Get(),nullptr,IID_PPV_ARGS(&list)))
+                                :startup::skipped(listStep);
+    if(!created || !list)return startup::skipped(closeStep);
+    const bool closed=startup::hr(closeStep,list->Close());
+#ifdef MHWI_RENDER_CANDIDATE
+    return closed;
+#else
+    return !copy || closed;
+#endif
+}
+
+#ifdef MHWI_RENDER_CANDIDATE
+struct QueueObservers {
+    ID3D12Device* device;
+    Queue* swap;
+    ComPtr<Queue> queues[2];
+    HRESULT create(bool copy){
+        D3D12_COMMAND_QUEUE_DESC desc{};
+        desc.Type=copy?D3D12_COMMAND_LIST_TYPE_COPY:D3D12_COMMAND_LIST_TYPE_DIRECT;
+        return device->CreateCommandQueue(&desc,IID_PPV_ARGS(&queues[copy]));
     }
-    log("probe pid=%lu stage=%u\n", GetCurrentProcessId(), 3u);
-    if (!known_executable(module_file(nullptr))) {
+    bool observe(bool copy){return Submit::install(queues[copy].Get(),route::execute);}
+    bool observeSwapchain(){return Submit::install(swap,route::execute);}
+    bool install(){return CreateQueue::install(device,create_queue);}
+};
+
+template<class QueueOps,class Sites,class Load>
+DWORD initializeDevice(const ComPtr<ID3D12Device>& device,IDXGISwapChain* chain,const ComPtr<Queue>& swapchain_queue,
+                       uintptr_t executable,Sites& io,Load load){
+#else
+DWORD initializeDevice(const ComPtr<ID3D12Device>& device,IDXGISwapChain* chain,const ComPtr<Queue>& swapchain_queue){
+#endif
+    // The game can create its body depth and color pipelines while shape files are loading.
+    const bool pipelines = startup::check("pipeline_hook",CreatePipeline::install(device.Get(), create_pipeline));
+#ifdef MHWI_RENDER_CANDIDATE
+    load();
+#else
+    load_equipment_files(plugin);
+#endif
+    equipment_reader_ready.store(true);
+    startup::check("equipment_reader",true);
+    const bool mesh_resources_hooked = startup::check("committed_resource_hook",CreateCommitted::install(device.Get(), create_committed));
+#ifdef MHWI_RENDER_CANDIDATE
+    const bool weight_buffer=startup::check("weight_data",!installed_equipment.previews.empty());
+#else
+    auto activeSubmit=submit;
+    const bool weight_buffer = !installed_equipment.previews.empty() && startup_root && initialize_weights(device.Get());
+#endif
+    const bool roots = startup::check("root_hook",CreateRoot::install(device.Get(), create_root));
+    const bool installed = startup::check("create_list_hook",CreateList::install(device.Get(), create_list));
+    // Native COPY lists use a different method table from DIRECT lists.
+    // Exercise the existing creation callback before the game's mesh uploads.
+    bool copy_list_ready = false;
+    {
+        ComPtr<ID3D12CommandAllocator> copy_allocator;
+        ComPtr<List> copy_list;
+        copy_list_ready=startupList(device.Get(),D3D12_COMMAND_LIST_TYPE_COPY,installed,copy_allocator,copy_list);
+    }
+    log("startup copy_list_ready=%d\n",copy_list_ready);
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<List> list;
+    const bool controlList=startupList(device.Get(),D3D12_COMMAND_LIST_TYPE_DIRECT,installed,allocator,list);
+    log("metadata pipeline_hook=%d root_hook=%d control_list=%d weights_ready=%d\n",
+        pipelines, roots, controlList, weight_buffer);
+    {
+        std::lock_guard lock(state_mutex);
+        observed_chain = chain;
+    }
+    const bool present_hook = startup::check("present_hook",Present::install(chain, present));
+#ifdef MHWI_RENDER_CANDIDATE
+    startup::check("control_list",controlList);
+    QueueOps observers{device.Get(),swapchain_queue.Get()};
+    const bool sources=route::installSources(observers,present_hook,swapchain_queue!=nullptr,controlList,
+        [&]{return route::install(executable,io);});
+    return sources && weight_buffer && pipelines && roots && mesh_resources_hooked && copy_list_ready ? 0 : 3;
+#else
+    ComPtr<Queue> control_queue;
+    D3D12_COMMAND_QUEUE_DESC desc{};
+    const bool submit_hook = present_hook &&
+        SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&control_queue))) &&
+        Submit::install(control_queue.Get(), activeSubmit) &&
+        (!swapchain_queue || Submit::install(swapchain_queue.Get(), activeSubmit));
+    ComPtr<Queue> copy_queue;
+    D3D12_COMMAND_QUEUE_DESC copy_desc{};
+    copy_desc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
+    const bool copy_hook = SUCCEEDED(device->CreateCommandQueue(&copy_desc, IID_PPV_ARGS(&copy_queue))) &&
+        Submit::install(copy_queue.Get(), activeSubmit);
+    {
+        std::lock_guard lock(state_mutex);
+        can_submit_weights = submit_hook && weight_buffer && pipelines && roots && list
+            && copy_hook && mesh_resources_hooked
+            && copy_list_ready;
+        runtime_ready.store(can_submit_weights);
+    }
+    log("frame present_hook=%d submit_hook=%d\n", present_hook, submit_hook);
+    return list ? 0 : 3;
+#endif
+}
+
+DWORD observe_renderer() {
+    if (!startup::check("executable_hash",known_executable(module_file(nullptr)))) {
         log("fallback reason=unverified_executable\n");
         return 1;
     }
 
-#ifdef MHWI_RENDER_CANDIDATE
-    HMODULE pinned{};
-    if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
-        reinterpret_cast<LPCWSTR>(&observe_existing_device),&pinned))return 1;
-#endif
     const auto executable = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
     const auto update = executable + 0x23931e0;
     constexpr unsigned char expected[] = {0x48, 0x83, 0xec, 0x28, 0x48, 0x8b, 0x05};
+#ifndef MHWI_RENDER_CANDIDATE
     unsigned char prologue[sizeof(expected)];
+#endif
     std::int32_t displacement;
+#ifdef MHWI_RENDER_CANDIDATE
+    route::game=executable;
+    route::GameSites io;
+    if(!io.matches("renderer_signature",0x23931e0,reinterpret_cast<const char*>(expected),sizeof(expected)))return 1;
+    SIZE_T count{};
+    if(!ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<void*>(update+7),&displacement,sizeof(displacement),&count)){
+        startup::win32("ReadProcessMemory.renderer_displacement",GetLastError());
+        startup::check("renderer_displacement",false);return 1;
+    }
+    if(!startup::check("renderer_displacement",count==sizeof(displacement)))return 1;
+#else
     if (!read_value(update, prologue) || memcmp(prologue, expected, sizeof(expected)) ||
         !read_value(update + 7, displacement)) {
         log("swapchain renderer signature mismatch\n");
         return 1;
     }
+#endif
     const auto global = update + 11 + displacement;
     bool waiting_for_constants = false;
     for (unsigned attempt = 0; attempt < 300; ++attempt, Sleep(100)) {
@@ -1204,11 +1357,14 @@ DWORD WINAPI observe_existing_device(void*) {
         ComPtr<ID3D12Device> device;
         ComPtr<Queue> swapchain_queue;
         HRESULT status = chain->GetDevice(IID_PPV_ARGS(&swapchain_queue));
+#ifdef MHWI_RENDER_CANDIDATE
+        startup::diagnostic("candidate startup optional_swapchain_queue hr=0x%08lx\n",static_cast<unsigned long>(status));
+#endif
         if (SUCCEEDED(status)) status = swapchain_queue->GetDevice(IID_PPV_ARGS(&device));
         else status = chain->GetDevice(IID_PPV_ARGS(&device));
         log("swapchain get_device hr=0x%08lx object=%d queue=%p\n", static_cast<unsigned long>(status),
             device != nullptr, static_cast<void*>(swapchain_queue.Get()));
-        if (!device) return 2;
+        if (!startup::check("swapchain_device",device!=nullptr)) return 2;
 
 #ifndef MHWI_RENDER_CANDIDATE
         find_model_constants(executable, wrapper, device.Get());
@@ -1220,82 +1376,40 @@ DWORD WINAPI observe_existing_device(void*) {
         log("CBModel ring size=%llu\n", model_constants_size);
         tag_startup_root(executable, wrapper, device.Get());
 #endif
-        // The game can create its body depth and color pipelines while shape files are loading.
-        const bool pipelines = CreatePipeline::install(device.Get(), create_pipeline);
-        load_equipment_files(plugin);
-        equipment_reader_ready.store(true);
-        const bool mesh_resources_hooked = CreateCommitted::install(device.Get(), create_committed);
 #ifdef MHWI_RENDER_CANDIDATE
-        const bool weight_buffer=!installed_equipment.previews.empty();
-        auto activeSubmit=route::execute;
+        return initializeDevice<QueueObservers>(device,chain,swapchain_queue,executable,io,[]{load_equipment_files(plugin);});
 #else
-        auto activeSubmit=submit;
-        const bool weight_buffer = !installed_equipment.previews.empty() && startup_root && initialize_weights(device.Get());
+        return initializeDevice(device,chain,swapchain_queue);
 #endif
-        const bool roots = CreateRoot::install(device.Get(), create_root);
-        const bool installed = CreateList::install(device.Get(), create_list);
-        // Native COPY lists use a different method table from DIRECT lists.
-        // Exercise the existing creation callback before the game's mesh uploads.
-        bool copy_list_ready = false;
-        {
-            ComPtr<ID3D12CommandAllocator> copy_allocator;
-            ComPtr<List> copy_list;
-            if (installed && SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY,
-                                                                       IID_PPV_ARGS(&copy_allocator))) &&
-                SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, copy_allocator.Get(),
-                                                     nullptr, IID_PPV_ARGS(&copy_list)))) {
-                copy_list_ready = SUCCEEDED(copy_list->Close());
-            }
-        }
-        log("startup copy_list_ready=%d\n", copy_list_ready);
-        ComPtr<ID3D12CommandAllocator> allocator;
-        ComPtr<List> list;
-        if (installed && SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                                  IID_PPV_ARGS(&allocator)))) {
-            status = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
-                                               nullptr, IID_PPV_ARGS(&list));
-            if (list) list->Close();
-        }
-        log("metadata pipeline_hook=%d root_hook=%d control_list=%d weights_ready=%d\n",
-            pipelines, roots, list != nullptr, weight_buffer);
-        {
-            std::lock_guard lock(state_mutex);
-            observed_chain = chain;
-        }
-        const bool present_hook = Present::install(chain, present);
-        ComPtr<Queue> control_queue;
-        D3D12_COMMAND_QUEUE_DESC desc{};
-        const bool submit_hook = present_hook &&
-            SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&control_queue))) &&
-            Submit::install(control_queue.Get(), activeSubmit) &&
-            (!swapchain_queue || Submit::install(swapchain_queue.Get(), activeSubmit));
-        ComPtr<Queue> copy_queue;
-        D3D12_COMMAND_QUEUE_DESC copy_desc{};
-        copy_desc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
-        const bool copy_hook = SUCCEEDED(device->CreateCommandQueue(&copy_desc, IID_PPV_ARGS(&copy_queue))) &&
-            Submit::install(copy_queue.Get(), activeSubmit);
-#ifdef MHWI_RENDER_CANDIDATE
-        const bool sources=route::accepting() && submit_hook && copy_hook && list && CreateQueue::install(device.Get(),create_queue) && route::install(executable);
-#else
-        constexpr bool sources=true;
-#endif
-        {
-            std::lock_guard lock(state_mutex);
-            can_submit_weights = sources && submit_hook && weight_buffer && pipelines && roots && list
-                && copy_hook && mesh_resources_hooked
-                && copy_list_ready;
-            runtime_ready.store(can_submit_weights);
-        }
-        log("frame present_hook=%d submit_hook=%d\n", present_hook, submit_hook);
-        return list ? 0 : 3;
     }
     if (waiting_for_constants) {
         log("mapped CBModel ring unavailable after startup timeout\n");
         return 4;
     }
+    startup::check("swapchain_timeout",false);
     log("swapchain not observed in 30 seconds\n");
     return 4;
 }
+DWORD WINAPI observe_existing_device(void*) {
+    wchar_t log_path[MAX_PATH];
+    const auto length = GetEnvironmentVariableW(L"MHWI_OBSERVER_LOG", log_path, ARRAYSIZE(log_path));
+    if (length && length < ARRAYSIZE(log_path)) {
+        output = CreateFileW(log_path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    }
+    log("probe pid=%lu stage=%u\n", GetCurrentProcessId(), 3u);
+#ifdef MHWI_RENDER_CANDIDATE
+    return route::runStartup([]{
+        HMODULE pinned{};
+        if(GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&observe_existing_device),&pinned))return true;
+        startup::win32("GetModuleHandleExW",GetLastError());return false;
+    },[]{return observe_renderer()==0;},[]{return route::startValidation();});
+#else
+    return observe_renderer();
+#endif
+}
+
 }
 
 #include "equipment_api.inc"
@@ -1308,6 +1422,14 @@ BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID process_exit) {
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
     plugin = module;
     HANDLE worker = CreateThread(nullptr, 0, observe_existing_device, nullptr, 0, nullptr);
+#ifdef MHWI_RENDER_CANDIDATE
+    if(!worker){
+        startup::win32("CreateThread.startup",GetLastError());
+        startup::check("startup_thread",false);
+        route::startupStatus("startup_terminal");
+        return FALSE;
+    }
+#endif
     if (worker) CloseHandle(worker);
     return TRUE;
 }

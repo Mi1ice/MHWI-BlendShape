@@ -12,6 +12,7 @@ template<class... A> void trace(const char* fmt,A... args) {
 }
 void stop(const char* why){if(!halted.exchange(true))log("candidate stopped reason=%.200s prior_changed=%llu possible_mixed=1\n",why,draws.load());}
 template<class T> T field(Addr addr,size_t offset){T value{};std::memcpy(&value,reinterpret_cast<void*>(addr+offset),sizeof(value));return value;}
+#include "startup_sites.inc"
 #include "lineage.hpp"
 struct Natural {Id load{};Addr model{},records{},vb{},ib{};uint64_t va{},ibBytes{};unsigned count{};
     ComPtr<ID3D12Resource> stock;std::shared_ptr<const b0::Bytes> bytes;};
@@ -220,6 +221,7 @@ static void on_return(Id prep,Id pub,unsigned worker){try{for(auto& c:sessions)i
 static void on_end(Id prep,Id pub){try{for(auto& c:sessions)if(auto s=c.load())s->jobs.ended(prep,pub);}catch(const std::exception& e){stop(e.what());}}
 }
 #include "record.inc"
+#include "startup.inc"
 #include "validation.inc"
 #include "install.inc"
 } // namespace route
