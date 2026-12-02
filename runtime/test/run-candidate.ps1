@@ -11,6 +11,23 @@ try {
     if($LASTEXITCODE){throw 'stock fixture staging'}
     & cl.exe /nologo /std:c++latest /utf-8 /EHsc /MT /O2 /fp:precise /DNOMINMAX /Zc:char8_t- "/I$dep" "/I$PSScriptRoot/../src" "/I$env:ProgramFiles/RenderDoc" "$PSScriptRoot/candidate_draws.cpp" "$buildDir/safetyhook.obj" "$buildDir/Zydis.obj" bcrypt.lib dxgi.lib d3d12.lib d3dcompiler.lib /Fe:candidate_draws.exe
     if($LASTEXITCODE){throw 'candidate host compilation'}
+    & cl.exe /nologo /std:c++latest /utf-8 /EHsc /MT /O2 /DNOMINMAX /Zc:char8_t- "/I$dep" "/I$PSScriptRoot/../src" "/I$env:ProgramFiles/RenderDoc" "$PSScriptRoot/candidate_control.cpp" "$buildDir/safetyhook.obj" "$buildDir/Zydis.obj" bcrypt.lib d3d12.lib /Fe:candidate_control.exe
+    if($LASTEXITCODE){throw 'validation control host compilation'}
+    $log="$out/control.log"
+    $process=Start-Process "$out/candidate_control.exe" -ArgumentList ('"'+$log+'"') -PassThru -WindowStyle Hidden
+    $limit=[DateTime]::UtcNow.AddSeconds(10)
+    do {
+        try {$ev=[Threading.EventWaitHandle]::OpenExisting("Local\MHWI-Candidate-$($process.Id)-status");$ev.Dispose();break}
+        catch {if([DateTime]::UtcNow -gt $limit){throw 'status event unavailable'};Start-Sleep -Milliseconds 25}
+    } while($true)
+    foreach($cmd in 'status','capture','finish'){
+        & "$PSScriptRoot/../../tools/candidate-control.ps1" -ProcessId $process.Id -Command $cmd
+        $pattern=@{status='candidate status';capture='capture requested=0';finish='finishing=1 observed_resources_complete=1'}[$cmd]
+        while(!(Select-String -Quiet -LiteralPath $log -Pattern $pattern)){
+            if([DateTime]::UtcNow -gt $limit){throw "missing $cmd receipt"};Start-Sleep -Milliseconds 25
+        }
+    }
+    if(!$process.WaitForExit(5000) -or $process.ExitCode -ne 0){throw 'control host did not finish'}
     function Check($name,$root,$files){
         if(!$files.Count){throw "Missing $name fixtures"}
         & ./candidate_draws.exe $root @files *> "$out/$name.log"
