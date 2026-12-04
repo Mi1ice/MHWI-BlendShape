@@ -3,11 +3,13 @@ param(
     [Parameter(Mandatory)] [string] $Runtime,
     [Parameter(Mandatory)] [string] $Output,
     [string] $Python = 'python',
-    [switch] $Hardware
+    [switch] $Hardware,
+    [string] $ShaderFixtures
 )
 $ErrorActionPreference = 'Stop'
 $stock = (Resolve-Path -LiteralPath $Chunk).Path
 $runtimeDir = (Resolve-Path -LiteralPath $Runtime).Path
+if ($ShaderFixtures) { $ShaderFixtures = (Resolve-Path -LiteralPath $ShaderFixtures).Path }
 $pythonExe = (Get-Command $Python -CommandType Application | Select-Object -First 1).Source
 $mod = (Resolve-Path "$PSScriptRoot/../..").Path
 $fixtures = "$PSScriptRoot/fixtures"
@@ -73,5 +75,11 @@ try {
     Invoke-Checked ./equipment_draws.exe @("$out/new","$out/ten")
     if ($Hardware) { Invoke-Checked ./equipment_draws.exe @("$out/new","$out/ten",'--hardware') }
     Invoke-Checked ./equipment_draws.exe @('--body',"$out/chainmail",$chain)
+    if ($ShaderFixtures) {
+        Invoke-Checked cl.exe ($flags + @("$PSScriptRoot/equipment_pipeline.cpp",'/Fe:equipment_pipeline.exe','/link','bcrypt.lib','d3dcompiler.lib'))
+        Invoke-Checked ./equipment_pipeline.exe @($ShaderFixtures)
+        Invoke-Checked ./equipment_draws.exe @('--shader-draws',$ShaderFixtures,"$out/new",
+            "$out/new/pl/m_equip/pl001_0000/arm/mod/m_arm-0.mhwishape")
+    } else { Write-Output 'SKIP captured VS classifier and tagged draw tests (supply -ShaderFixtures)' }
     Write-Output "PASS offline regression: hardware=$($Hardware.IsPresent) evidence=$out"
 } finally { Pop-Location }

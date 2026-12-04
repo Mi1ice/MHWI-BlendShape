@@ -93,6 +93,7 @@ struct DrawPipeline {
     mhwi::ShaderFamily family;
     bool record_layout{};
     UINT model_parameter{UINT_MAX};
+    bool require_verified_root{};
 };
 constexpr GUID root_tag{0xc80bd5fd, 0x66a7, 0x484b, {0xa3, 0x25, 0xa7, 0x96, 0x5b, 0x03, 0x35, 0x2b}};
 constexpr GUID model_root_tag{0x70e90678, 0x0e37, 0x43d1, {0xb9,0x49,0xae,0x26,0x1b,0x54,0x98,0xea}};
@@ -162,6 +163,7 @@ ComPtr<ID3D12Resource> predicate_values;
 ComPtr<ID3D12Fence> fence;
 UINT64 fence_value = 0;
 Root* startup_root = nullptr;
+ComPtr<IUnknown> startup_depth_identity;
 bool can_submit_weights = false;
 bool predicates_ready = false;
 ComPtr<Queue> target_queue;
@@ -404,6 +406,17 @@ void STDMETHODCALLTYPE set_pipeline(List* list, Pipeline* pipeline) {
     lists[list].pipeline = pipeline;
 }
 
+std::optional<UINT> model_parameter(Root* root, bool recover_early_depth) {
+    if (!root) return {};
+    if (root == startup_root) return 21;
+    const auto observed = metadata<UINT>(root, model_root_tag);
+    if (observed || !recover_early_depth || !startup_depth_identity) return observed;
+    ComPtr<IUnknown> actual;
+    if (SUCCEEDED(root->QueryInterface(IID_PPV_ARGS(&actual))) && actual.Get() == startup_depth_identity.Get())
+        return 12;
+    return {};
+}
+
 void STDMETHODCALLTYPE set_root(List* list, Root* root) {
     SetRoot::original(list)(list, root);
     std::lock_guard lock(state_mutex);
@@ -416,7 +429,7 @@ void STDMETHODCALLTYPE set_root(List* list, Root* root) {
         state.cbv_writes = 0;
     }
     state.b1.set_signature(reinterpret_cast<std::uintptr_t>(root), metadata<UINT>(root, root_tag));
-    state.model_parameter = root && root == startup_root ? std::optional<UINT>{21} : metadata<UINT>(root, model_root_tag);
+    state.model_parameter = model_parameter(root, true);
 }
 
 void STDMETHODCALLTYPE set_cbv(List* list, UINT parameter, D3D12_GPU_VIRTUAL_ADDRESS address) {
@@ -541,10 +554,12 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                     std::get<2>(key) = state.parameter12;
                 if (slot5_depth) std::get<2>(key) = state.parameter5;
                 const UINT owner_slot = slot5_depth ? 5u : leg_depth ? 12u : 21u;
-                // Some depth roots predate observation. The verified shader's
-                // observed direct CBV must also pair with the color CBModel.
-                const bool owner_layout = state.model_parameter.value_or(pipeline->model_parameter) == owner_slot ||
-                    (!state.model_parameter && pipeline->model_parameter == UINT_MAX && (slot5_depth || leg_depth));
+                // New slot-12 pairs require proof from both the PSO and the currently bound root.
+                // Legacy depth shaders retain their fallback for roots created before observation.
+                const bool owner_layout = pipeline->require_verified_root
+                    ? pipeline->model_parameter == owner_slot && state.model_parameter == owner_slot
+                    : state.model_parameter.value_or(pipeline->model_parameter) == owner_slot ||
+                      (!state.model_parameter && pipeline->model_parameter == UINT_MAX && (slot5_depth || leg_depth));
                 if (can_submit_weights && predicates_ready && state.last_queue == target_queue.Get() &&
                     record->requested && pipeline->record_layout && owner_layout && vertices &&
                     state.has_reset && !state.predicated && (state.dsv || pass == mhwi::EquipmentDrawPass::forward)) {
@@ -917,7 +932,8 @@ HRESULT STDMETHODCALLTYPE create_pipeline(ID3D12Device* device, const D3D12_GRAP
         Pipeline* pipeline = nullptr;
         if (SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&pipeline)))) {
             auto family = mhwi::ShaderFamily::standard;
-            const auto pass = mhwi::classify_equipment_pipeline(*desc, family);
+            bool require_verified_root{};
+            const auto pass = mhwi::classify_equipment_pipeline(*desc, family, &require_verified_root);
             if (pass != mhwi::EquipmentDrawPass::none) {
                 const auto* inputs = desc->InputLayout.pInputElementDescs;
                 const bool known_position = inputs && desc->InputLayout.NumElements &&
@@ -935,8 +951,9 @@ HRESULT STDMETHODCALLTYPE create_pipeline(ID3D12Device* device, const D3D12_GRAP
                 (pass == mhwi::EquipmentDrawPass::color && desc->NumRenderTargets == 6) ||
                 (pass == mhwi::EquipmentDrawPass::forward && desc->NumRenderTargets == 3);
             DrawPipeline info{pass, family, record_layout};
-            if (desc->pRootSignature && desc->pRootSignature == startup_root) info.model_parameter = 21;
-            else info.model_parameter = metadata<UINT>(desc->pRootSignature, model_root_tag).value_or(UINT_MAX);
+            info.require_verified_root = require_verified_root;
+            info.model_parameter = model_parameter(desc->pRootSignature,
+                require_verified_root && pass == mhwi::EquipmentDrawPass::depth).value_or(UINT_MAX);
             pipeline->SetPrivateData(pipeline_tag, sizeof(info), &info);
             pipeline->Release();
         }
@@ -1021,6 +1038,39 @@ void find_model_constants(std::uintptr_t executable, std::uintptr_t wrapper, ID3
     model_constants_base = base;
     model_constants_size = desc.Width;
     model_constants_bytes = static_cast<const unsigned char*>(mapped);
+}
+
+// Recreate the full sampled 1.1 depth layout on this device. Its slot proof
+// applies only to the same live COM object, even if another root also has VS b3 at 12.
+ComPtr<IUnknown> startup_depth_root_identity(ID3D12Device* device) {
+    const D3D12_DESCRIPTOR_RANGE1 ranges[] = {
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND},
+        {D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, 16, 0, 0, D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE, D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND}
+    };
+    D3D12_ROOT_PARAMETER1 parameters[14]{};
+    for (UINT i = 0; i < 14; ++i) {
+        auto& parameter = parameters[i];
+        parameter.ShaderVisibility = i < 7 ? D3D12_SHADER_VISIBILITY_PIXEL : D3D12_SHADER_VISIBILITY_VERTEX;
+        const UINT index = i % 7;
+        if (index < 2) {
+            parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            parameter.DescriptorTable = {1, &ranges[index]};
+        } else {
+            parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+            parameter.Descriptor = {index - 2, 0, D3D12_ROOT_DESCRIPTOR_FLAG_DATA_STATIC};
+        }
+    }
+    D3D12_VERSIONED_ROOT_SIGNATURE_DESC desc{};
+    desc.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+    desc.Desc_1_1 = {14, parameters, 0, nullptr, D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+    ComPtr<ID3DBlob> blob;
+    ComPtr<Root> reference;
+    ComPtr<IUnknown> identity;
+    if (FAILED(D3D12SerializeVersionedRootSignature(&desc, &blob, nullptr)) ||
+        mhwi::vertex_cbv_parameter(blob->GetBufferPointer(), blob->GetBufferSize(), 3) != 12u ||
+        FAILED(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&reference))) ||
+        FAILED(reference.As(&identity))) return {};
+    return identity;
 }
 
 void tag_startup_root(std::uintptr_t executable, std::uintptr_t wrapper, ID3D12Device* device) {
@@ -1123,6 +1173,7 @@ DWORD WINAPI observe_existing_device(void*) {
         }
         log("CBModel ring size=%llu\n", model_constants_size);
         tag_startup_root(executable, wrapper, device.Get());
+        startup_depth_identity = startup_depth_root_identity(device.Get());
         // The game can create its body depth and color pipelines while shape files are loading.
         const bool pipelines = CreatePipeline::install(device.Get(), create_pipeline);
         load_equipment_files(plugin);

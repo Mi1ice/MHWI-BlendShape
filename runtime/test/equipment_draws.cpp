@@ -8,6 +8,8 @@
 #include <d3dcompiler.h>
 #include <cassert>
 #include <iostream>
+#include <functional>
+#include "equipment_shader_fixture.h"
 
 namespace fixture {
 using namespace mhwi::equipment;
@@ -156,7 +158,7 @@ struct Result {
     ComPtr<ID3D12Resource> stream,readback;
     size_t attribute_offset;
     bool copied_view;
-    void check() const {
+    void check(const unsigned char* exact=nullptr, bool log_digests=false) const {
         const auto& g=target->g;
         const auto& m=*target->model;
         const auto* src=m.raw.data()+m.vb_offset+g.vertex_data_offset_bytes;
@@ -172,21 +174,29 @@ struct Result {
         };
         for (unsigned j=0;j<g.indices;++j) {
             const unsigned v=field<uint16_t>(m.raw.data()+m.ib_offset+2*(g.first_index+j))-g.index_base;
+            if (exact) assert(!std::memcmp(bytes+8+12*j,exact+size_t(v)*g.stride,12));
             for(unsigned a=0;a<3;++a) assert(std::abs(field<float>(bytes+8+12*j+4*a)-position(v,a))<0.00002);
         }
         if (copied_view) for (unsigned v=0; v<g.vertices; ++v) {
             const auto* actual=bytes+attribute_offset+size_t(v)*g.stride;
             const auto* original=src+size_t(v)*g.stride;
+            if (exact) assert(!std::memcmp(actual,exact+size_t(v)*g.stride,g.stride));
             assert(!std::memcmp(actual+12,original+12,g.stride-12));
             for(unsigned a=0;a<3;++a) assert(std::abs(field<float>(actual+4*a)-position(v,a))<0.00002);
             if (std::all_of(expected.begin(),expected.end(),[](float w){return !w;}))
                 assert(!std::memcmp(actual,original,g.stride));
         }
+        if (log_digests) {
+            assert(copied_view);
+            std::cout << " record=" << mhwi::equipment::sha256(bytes+attribute_offset,size_t(g.vertices)*g.stride)
+                      << " indexed=" << mhwi::equipment::sha256(bytes+8,size_t(g.indices)*12) << '\n';
+        }
         readback->Unmap(0,nullptr);
     }
 };
 Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,std::vector<float> expected,
-              bool other=false, bool inspect_view=true, bool known_layout=true) {
+              bool other=false, bool inspect_view=true, bool known_layout=true,
+              const std::function<void(List*)>& bind_shader={}) {
     const auto& g=t.g;
     const auto& m=*t.model;
     auto* list=commands.list.Get();
@@ -204,8 +214,10 @@ Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,st
     const bool depth5=pass==mhwi::EquipmentDrawPass::depth;
     DrawPipeline meta{pass,depth5 ? mhwi::ShaderFamily::equipment_depth_slot5 :
                                    mhwi::ShaderFamily::equipment_vertices,known_layout,depth5 ? 5u : 21u};
-    assert(SUCCEEDED(pso->SetPrivateData(pipeline_tag,sizeof(meta),&meta)));
-    set_pipeline(list,pso.Get());
+    if (!bind_shader) {
+        assert(SUCCEEDED(pso->SetPrivateData(pipeline_tag,sizeof(meta),&meta)));
+        set_pipeline(list,pso.Get());
+    }
     const auto offset=g.vertex_data_offset_bytes-UINT64(g.index_base)*g.stride;
     D3D12_VERTEX_BUFFER_VIEW vb{m.vb.proof->address+offset,static_cast<UINT>(g.vb_bytes-offset),g.stride};
     D3D12_INDEX_BUFFER_VIEW ib{m.ib.proof->address,static_cast<UINT>(g.ib_bytes),DXGI_FORMAT_R16_UINT};
@@ -214,10 +226,14 @@ Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,st
     auto& state=lists[list];
     // The captured wrist uses depth slot 5. Color can arrive with a fresh
     // direct CBV write after indirect commands discarded the binding history.
-    state.model_parameter=pass==mhwi::EquipmentDrawPass::color ? std::nullopt : std::optional<UINT>{meta.model_parameter};
     state.dsv=pass==mhwi::EquipmentDrawPass::forward ? 0 : 1;
-    state.parameter21=model_constants_base+256*(other ? 7 : t.id.first);
-    state.parameter5=state.parameter21;
+    if (bind_shader) {
+        bind_shader(list);
+    } else {
+        state.model_parameter=pass==mhwi::EquipmentDrawPass::color ? std::nullopt : std::optional<UINT>{meta.model_parameter};
+        state.parameter21=model_constants_base+256*(other ? 7 : t.id.first);
+        state.parameter5=state.parameter21;
+    }
     const auto before=state.candidates.size();
     draw(list,g.indices,1,g.first_index,0,0);
     barrier.Transition.StateBefore=D3D12_RESOURCE_STATE_STREAM_OUT;
@@ -228,6 +244,10 @@ Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,st
         const auto slot=*state.candidates.back().weight->slot;
         list->CopyBufferRegion(result.readback.Get(),output_size,equipment_vertices[slot].buffer.Get(),
                                UINT64(g.index_base)*g.stride,UINT64(g.vertices)*g.stride);
+        result.copied_view=true;
+    } else if (inspect_view && bind_shader) {
+        list->CopyBufferRegion(result.readback.Get(),output_size,m.vb.resource.Get(),g.vertex_data_offset_bytes,
+                               UINT64(g.vertices)*g.stride);
         result.copied_view=true;
     }
     return result;
@@ -254,8 +274,28 @@ void batch(const std::vector<Target>& targets,const std::vector<std::vector<floa
 }
 }
 
+#include "equipment_shader_draws.inc"
+#include "equipment_forward_draws.inc"
+
 int main(int argc,char** argv) {
     using namespace fixture;
+    if (argc==6 && std::string_view(argv[1])=="--forward-draws") {
+        setup_device(false);
+        forward_draws(argv[2],argv[3],argv[4],argv[5]);
+        return 0;
+    }
+    if (argc==8 && (std::string_view(argv[1])=="--cold-root-native" || std::string_view(argv[1])=="--cold-root-recovered")) {
+        setup_device(false);
+        shader_draws(argv[2],argv[3],argv[4],argv[5],std::stoul(argv[6]),argv[7],
+                     std::string_view(argv[1])=="--cold-root-recovered");
+        return 0;
+    }
+    if ((argc >= 5 && argc <= 7) && std::string_view(argv[1]) == "--shader-draws") {
+        setup_device(false);
+        shader_draws(argv[2], argv[3], argv[4], argc>=6 ? argv[5] : "S01",
+                     argc==7 ? std::optional<unsigned>{std::stoul(argv[6])} : std::nullopt);
+        return 0;
+    }
     assert(argc==3 || argc==4);
     const bool body_regression = std::string_view(argv[1]) == "--body";
     const bool reload_regression = std::string_view(argv[1]) == "--reload";
