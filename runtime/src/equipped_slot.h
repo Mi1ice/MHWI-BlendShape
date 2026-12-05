@@ -62,15 +62,31 @@ template<class Read> EquippedSlotSnapshot read_equipped_slot(Read read, Address 
     return {};
 }
 
+// Snapshot paths have at most 79 bytes; the normalized result may append ".mod3".
+struct WearModelPath {
+    std::array<char, 86> bytes{};
+    std::string_view view() const noexcept { return bytes.data(); }
+};
+inline WearModelPath wear_model_path(const EquippedSlotSnapshot& snapshot) noexcept {
+    WearModelPath path{};
+    size_t length = 0;
+    for (char ch : snapshot.path) {
+        if (!ch) break;
+        path.bytes[length++] = normalized_path_char(ch);
+    }
+    if (length < 5 || std::memcmp(path.bytes.data()+length-5, ".mod3", 5))
+        std::memcpy(path.bytes.data()+length, ".mod3", 5);
+    return path;
+}
 inline std::string model_path(const EquippedSlotSnapshot& snapshot) {
-    return normalized_model_path(snapshot.path.data());
+    return std::string(wear_model_path(snapshot).view());
 }
 
 struct EquippedSlotCatalogue {
     EquippedSlotSnapshot snapshot{};
     uint64_t generation{};
     std::vector<unsigned> records;
-    template<class Read> bool refresh(Read read, Address base, unsigned part = MHWI_BODY) {
+    template<class Read> bool refresh(Read read, Address base, unsigned part = MHWI_BODY) try {
         auto next = read_equipped_slot(read, base, part);
         if (next == snapshot) return false;
         std::vector<unsigned> lod0;
@@ -84,6 +100,13 @@ struct EquippedSlotCatalogue {
         if (next == snapshot) return false;
         snapshot = next;
         records.swap(lod0);
+        ++generation;
+        return true;
+    } catch (const std::bad_alloc&) {
+        // The observed wear changed but its record list could not be prepared.
+        if (!snapshot.player) return false;
+        snapshot = {};
+        records.clear();
         ++generation;
         return true;
     }

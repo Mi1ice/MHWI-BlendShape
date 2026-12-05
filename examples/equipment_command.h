@@ -63,7 +63,7 @@ inline bool run_equipment_command(std::istream& input, std::ostream& log, uint64
         case MHWI_PREVIEW_RETAINED_INVALID: log << "invalid shape file; still previewing last successful version"; break;
         case MHWI_PREVIEW_RETAINED_UNREADABLE: log << "cannot read shape file; still previewing last successful version"; break;
         case MHWI_PREVIEW_RETAINED_BASE_MISMATCH: log << "base mesh mismatch; still previewing last successful version"; break;
-        case MHWI_PREVIEW_RETAINED_TOO_LARGE: log << "shape file too large; still previewing last successful version"; break;
+        case MHWI_PREVIEW_RETAINED_TOO_LARGE: log << "capacity or memory unavailable; still previewing last successful version"; break;
         default: log << "unknown reload result"; break;
         }
         log << std::endl;

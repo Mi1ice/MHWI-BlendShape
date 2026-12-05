@@ -35,7 +35,10 @@ int wmain(int argc, wchar_t** argv) {
     for (const auto& dir : directories) installation.read_directory(source, dir);
     const char* statuses[] = {"unconfigured", "loaded", "unreadable", "invalid", "base_mismatch"};
     for (const auto& error : installation.errors) {
-        std::cerr << statuses[error.status] << ' ' << error.path << ": " << error.reason << '\n';
+        std::cerr << statuses[error.status] << ' ' << error.path << ": ";
+        if (error.stage) std::cerr << error.stage << ' ';
+        if (error.requested) std::cerr << "requested=" << error.requested << " available=" << error.available << ' ';
+        std::cerr << error.reason << '\n';
         for (const auto& [model, ordinal] : error.targets)
             if (!model.empty()) std::cerr << "  " << model << " LOD0/" << ordinal << '\n';
         result = 1;

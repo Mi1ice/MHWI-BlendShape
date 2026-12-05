@@ -51,52 +51,63 @@ bool equipment_mesh(uint64_t handle, uint32_t mesh, uint32_t& key_count) {
     return current_equipment_mesh(handle, mesh, key_count) == MHWI_GROUP_ACCEPTED;
 }
 }
-int MHWI_EquipmentAt(uint32_t part, MHWI_EquipmentInfo* out) {
+int MHWI_EquipmentAt(uint32_t part, MHWI_EquipmentInfo* out) try {
     std::lock_guard lock(state_mutex);
     if (!out || part >= MHWI_EQUIPMENT_SLOTS) return 0;
     refresh_equipment();
     const auto& slot = equipment_catalogue(part);
     if (!slot.snapshot.player) return 0;
     *out = {equipment_selection(part), static_cast<uint32_t>(slot.records.size()), {}};
-    const auto path = mhwi::equipment::model_path(slot.snapshot);
-    std::memcpy(out->model_path,path.c_str(),path.size()+1);
+    const auto path = mhwi::equipment::wear_model_path(slot.snapshot);
+    std::memcpy(out->model_path, path.bytes.data(), path.view().size()+1);
     return 1;
+} catch (...) {
+    return 0;
 }
-uint64_t MHWI_EquipmentWear(uint64_t handle) {
+uint64_t MHWI_EquipmentWear(uint64_t handle) try {
     std::lock_guard lock(state_mutex);
     refresh_equipment();
     const auto part = static_cast<unsigned>(handle % MHWI_EQUIPMENT_SLOTS);
     const auto& slot = equipment_catalogue(part);
     return slot.snapshot.player && handle == equipment_selection(part) ?
         slot.generation * MHWI_EQUIPMENT_SLOTS + part : 0;
+} catch (...) {
+    return 0;
 }
-int MHWI_EquipmentMesh(uint64_t handle, uint32_t mesh, uint32_t* key_count) {
+int MHWI_EquipmentMesh(uint64_t handle, uint32_t mesh, uint32_t* key_count) try {
     std::lock_guard lock(state_mutex);
     return key_count && equipment_mesh(handle,mesh,*key_count);
+} catch (...) {
+    return 0;
 }
-int MHWI_EquipmentMeshStatus(uint64_t handle, uint32_t mesh, uint32_t* status) {
+int MHWI_EquipmentMeshStatus(uint64_t handle, uint32_t mesh, uint32_t* status) try {
     std::lock_guard lock(state_mutex);
     uint32_t key_count{};
     if (!status || !equipment_mesh(handle, mesh, key_count)) return 0;
-    *status = key_count ? MHWI_DATA_LOADED : MHWI_DATA_UNCONFIGURED;
+    uint32_t value = key_count ? MHWI_DATA_LOADED : MHWI_DATA_UNCONFIGURED;
     const auto part = static_cast<unsigned>(handle % MHWI_EQUIPMENT_SLOTS);
     const auto& slot = equipment_catalogue(part);
     if (!key_count) {
         if (installed_equipment.find(slot, mesh, part)) { *status = MHWI_DATA_BASE_MISMATCH; return 1; }
         const auto path = mhwi::equipment::model_path(slot.snapshot);
-        *status = mhwi::equipment::missing_mesh_status(file_errors, {path, mesh});
+        value = mhwi::equipment::missing_mesh_status(file_errors, {path, mesh});
     }
+    *status = value;
     return 1;
+} catch (...) {
+    return 0;
 }
-uint32_t MHWI_EquipmentFileError(uint32_t index, uint32_t* status, char* path, uint32_t capacity) {
+uint32_t MHWI_EquipmentFileError(uint32_t index, uint32_t* status, char* path, uint32_t capacity) try {
     if (!equipment_reader_ready.load() || !status || index >= file_errors.size()) return 0;
-    const auto& error = file_errors[index];
+    const auto& error = *std::next(file_errors.begin(), index);
     *status = error.status;
     const auto size = static_cast<uint32_t>(error.path.size() + 1);
     if (path && capacity >= size) std::memcpy(path, error.path.c_str(), size);
     return size;
+} catch (...) {
+    return 0;
 }
-uint32_t MHWI_EquipmentKeyName(uint64_t handle, uint32_t mesh, uint32_t key, char* name, uint32_t capacity) {
+uint32_t MHWI_EquipmentKeyName(uint64_t handle, uint32_t mesh, uint32_t key, char* name, uint32_t capacity) try {
     std::lock_guard lock(state_mutex);
     uint32_t key_count;
     if (!equipment_mesh(handle,mesh,key_count) || key >= key_count) return 0;
@@ -106,8 +117,10 @@ uint32_t MHWI_EquipmentKeyName(uint64_t handle, uint32_t mesh, uint32_t key, cha
     const auto bytes = static_cast<uint32_t>(id.size()+1);
     if (name && capacity >= bytes) std::memcpy(name,id.c_str(),bytes);
     return bytes;
+} catch (...) {
+    return 0;
 }
-int MHWI_GetEquipmentKeyWeight(uint64_t handle, uint32_t mesh, uint32_t key, float* out) {
+int MHWI_GetEquipmentKeyWeight(uint64_t handle, uint32_t mesh, uint32_t key, float* out) try {
     std::lock_guard lock(state_mutex);
     uint32_t key_count;
     if (!out || !equipment_mesh(handle,mesh,key_count) || key >= key_count) return 0;
@@ -115,8 +128,10 @@ int MHWI_GetEquipmentKeyWeight(uint64_t handle, uint32_t mesh, uint32_t key, flo
     auto* preview = installed_equipment.find(equipment_catalogue(part), mesh, part);
     *out = preview->weights[key];
     return 1;
+} catch (...) {
+    return 0;
 }
-int MHWI_SetEquipmentKeys(const MHWI_EquipmentWrite* writes, uint32_t count, uint32_t* failed_part) {
+int MHWI_SetEquipmentKeys(const MHWI_EquipmentWrite* writes, uint32_t count, uint32_t* failed_part) try {
     std::lock_guard lock(state_mutex);
     if (failed_part) *failed_part = MHWI_EQUIPMENT_SLOTS;
     if (!writes || !count || !runtime_ready.load()) return MHWI_GROUP_REJECTED;
@@ -134,7 +149,10 @@ int MHWI_SetEquipmentKeys(const MHWI_EquipmentWrite* writes, uint32_t count, uin
         }
         members.emplace(part, mesh);
     }
-    replace_draw_group(requested_groups, members);
+    auto groups = requested_groups;
+    mhwi::author::checkpoint("group preparation");
+    replace_draw_group(groups, members);
+    requested_groups.swap(groups);
     for (uint32_t i = 0; i < count; ++i) {
         const auto& [handle, mesh, key, weight] = writes[i];
         const auto part = static_cast<unsigned>(handle % MHWI_EQUIPMENT_SLOTS);
@@ -143,51 +161,82 @@ int MHWI_SetEquipmentKeys(const MHWI_EquipmentWrite* writes, uint32_t count, uin
         preview->requested = true;
     }
     return MHWI_GROUP_ACCEPTED;
+} catch (...) {
+    return MHWI_GROUP_REJECTED;
 }
-int MHWI_SetEquipmentKey(uint64_t handle, uint32_t mesh, uint32_t key, float weight) {
+int MHWI_SetEquipmentKey(uint64_t handle, uint32_t mesh, uint32_t key, float weight) try {
     const MHWI_EquipmentWrite write{handle, mesh, key, weight};
     return MHWI_SetEquipmentKeys(&write, 1, nullptr) == MHWI_GROUP_ACCEPTED;
+} catch (...) {
+    return 0;
 }
 
-int MHWI_ReloadEquipmentPreviewChecked(uint64_t handle, uint32_t mesh) {
+int MHWI_ReloadEquipmentPreviewChecked(uint64_t handle, uint32_t mesh) try {
     using namespace mhwi::equipment;
     const auto part = static_cast<unsigned>(handle % MHWI_EQUIPMENT_SLOTS);
-    std::filesystem::path file;
-    std::string registered_model;
-    {
-        std::lock_guard lock(state_mutex);
-        uint32_t count{};
-        if (!runtime_ready.load() || !equipment_mesh(handle, mesh, count) || !count) return MHWI_PREVIEW_REJECTED;
-        const auto* preview = installed_equipment.find(equipment_catalogue(part), mesh, part);
-        if (!preview) return MHWI_PREVIEW_REJECTED;
-        file = preview->file;
-        registered_model = preview->data.model;
-    }
-
+    const Preview* observed{};
+    // Catalogue nodes and their file paths stay stable after startup.
+    mhwi::author::Charge workspace, candidate;
+    std::string registered;
     Submesh target{};
-    TargetId id;
-    std::string reason;
-    const auto result = installed_equipment.read(file, target, id, reason, registered_model);
+    std::vector<float> weights;
+    std::optional<std::map<std::string_view, size_t>> indices;
+    int result = MHWI_PREVIEW_LOADED;
+    try {
+        {
+            std::lock_guard lock(state_mutex);
+            uint32_t count{};
+            if (!runtime_ready.load() || !equipment_mesh(handle, mesh, count) || !count) return MHWI_PREVIEW_REJECTED;
+            observed = installed_equipment.find(equipment_catalogue(part), mesh, part);
+            workspace.add(observed->data.model.size()+1 + 128*1024, "reload workspace");
+            registered = observed->data.model;
+        }
+        TargetId id;
+        char reason[256]{};
+        result = installed_equipment.read(observed->file, target, id, reason, registered, &candidate);
+        if (result == MHWI_PREVIEW_LOADED) {
+            workspace.add(mhwi::author::multiply(target.keys.size(), 96), "weight retention index");
+            mhwi::author::checkpoint("retain weights");
+            weights.resize(target.keys.size());
+            indices.emplace();
+            for (size_t i = 0; i < target.keys.size(); ++i) indices->emplace(target.keys[i].name, i);
+        } else log_author("reload validation", observed->label.c_str(), reason);
+    } catch (const mhwi::author::Limit& e) {
+        log_author(e.stage, observed->label.c_str(), "budget", e.request, e.available);
+        result = MHWI_PREVIEW_RETAINED_TOO_LARGE;
+    } catch (const std::bad_alloc&) {
+        if (!observed) return MHWI_PREVIEW_REJECTED;
+        log_author("reload", observed->label.c_str(), "allocation unavailable");
+        result = MHWI_PREVIEW_RETAINED_TOO_LARGE;
+    }
     std::lock_guard lock(state_mutex);
     uint32_t count{};
     if (!runtime_ready.load() || !equipment_mesh(handle, mesh, count) || !count) return MHWI_PREVIEW_REJECTED;
-    if (result != MHWI_PREVIEW_LOADED) {
-        log("equipment reload retained file=%s result=%d reason=%s\n", file.u8string().c_str(), result, reason.c_str());
-        return result;
-    }
+    if (result != MHWI_PREVIEW_LOADED) return result;
     auto& preview = *installed_equipment.find(equipment_catalogue(part), mesh, part);
-    if (target.model != preview.data.model || target.lod0 != mesh || !same_geometry(target.geometry, preview.data.geometry))
-        return MHWI_PREVIEW_RETAINED_BASE_MISMATCH;
-    std::map<std::string, float> previous;
+    if (&preview != observed || target.model != preview.data.model || target.lod0 != mesh ||
+        !same_geometry(target.geometry, preview.data.geometry)) return MHWI_PREVIEW_RETAINED_BASE_MISMATCH;
     for (size_t i = 0; i < preview.weights.size(); ++i) {
-        const auto& name = preview.data.keys[i].name;
-        previous.emplace(name, preview.weights[i]);
+        auto found = indices->find(preview.data.keys[i].name);
+        if (found != indices->end()) weights[found->second] = preview.weights[i];
     }
-    std::vector<float> retained;
-    for (const auto& key : target.keys) retained.push_back(previous[key.name]);
-    preview.data = std::move(target);
+    try {
+        candidate.publish(&preview.charge);
+    } catch (const mhwi::author::Limit& e) {
+        log_author(e.stage, preview.label.c_str(), "budget", e.request, e.available);
+        return MHWI_PREVIEW_RETAINED_TOO_LARGE;
+    }
+    static_assert(std::is_nothrow_swappable_v<Submesh>);
+    std::swap(preview.data, target);
+    preview.weights.swap(weights);
+    preview.charge.swap(candidate);
     ++preview.revision;
-    preview.weights = std::move(retained);
     ++installed_equipment.reloads[part];
+#ifdef MHWI_AUTHOR_TEST
+    if (mhwi::author::observe_retired)
+        mhwi::author::observe_retired(target.keys.size(), weights.size());
+#endif
     return MHWI_PREVIEW_LOADED;
+} catch (...) {
+    return MHWI_PREVIEW_REJECTED;
 }

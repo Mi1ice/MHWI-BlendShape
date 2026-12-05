@@ -12,12 +12,35 @@
 #include <array>
 #include <cstring>
 #include <memory>
+#include <list>
 
 namespace mhwi {
 
 // Built at discovery, before the resource hooks are installed. One upload may
 // prove several records, including records from different same-size assets.
-inline std::vector<equipment::Geometry> draw_geometry;
+class GeometryRecords {
+    // MSVC list allocates a sentinel. Keep it only while registration covers it.
+    using Nodes = std::list<equipment::Geometry>;
+    std::optional<Nodes> nodes;
+public:
+    size_t size() const noexcept { return nodes ? nodes->size() : 0; }
+    Nodes::const_iterator begin() const noexcept { return nodes ? nodes->cbegin() : Nodes::const_iterator{}; }
+    Nodes::const_iterator end() const noexcept { return nodes ? nodes->cend() : Nodes::const_iterator{}; }
+    void push_back(const equipment::Geometry& geometry) {
+        if (!nodes) nodes.emplace();
+        try { nodes->push_back(geometry); }
+        catch (...) {
+            if (nodes->empty()) nodes.reset();
+            throw;
+        }
+    }
+    void pop_back() noexcept {
+        nodes->pop_back();
+        if (nodes->empty()) nodes.reset();
+    }
+    void clear() noexcept { nodes.reset(); }
+};
+inline GeometryRecords draw_geometry;
 
 struct VerifiedMeshStream {
     D3D12_GPU_VIRTUAL_ADDRESS address = 0;
@@ -73,8 +96,9 @@ inline bool digest_matches(const unsigned char* bytes, ULONG size, const char* e
 }
 
 inline bool verify_record_uploads(VerifiedMeshStream& proof, const unsigned char* bytes, UINT64 size) {
-    for (size_t id = 0; id < draw_geometry.size(); ++id) {
-        const auto& g = draw_geometry[id];
+    size_t ordinal = 0;
+    for (const auto& g : draw_geometry) {
+        const auto id = ordinal++;
         if (size == g.ib_bytes && digest_matches(bytes + UINT64(g.first_index)*2, g.indices*2, g.topology.c_str()))
             proof.record_indices.insert(id);
         if (size != g.vb_bytes) continue;
@@ -104,7 +128,13 @@ inline bool verify_record_copy(const MeshUpload& copy) {
     const D3D12_RANGE range{copy.source_offset, copy.source_offset+copy.size};
     void* bytes{};
     if (FAILED(copy.source->Map(0, &range, &bytes))) return false;
-    const bool matches = verify_record_uploads(proof, static_cast<const unsigned char*>(bytes)+copy.source_offset, copy.size);
+    bool matches = false;
+    try {
+        matches = verify_record_uploads(proof, static_cast<const unsigned char*>(bytes)+copy.source_offset, copy.size);
+    } catch (const std::bad_alloc&) {
+        proof.record_vertices.clear();
+        proof.record_indices.clear();
+    }
     const D3D12_RANGE unchanged{};
     copy.source->Unmap(0, &unchanged);
     return matches;

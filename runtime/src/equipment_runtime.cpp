@@ -26,28 +26,16 @@
 #include <string_view>
 #include "../include/equipment_api.h"
 #include "equipment_preview.h"
+#include "observer_log.h"
 
 namespace {
 std::atomic<bool> runtime_ready{false};
 
 HMODULE plugin = nullptr;
-std::atomic<HANDLE> output{INVALID_HANDLE_VALUE};
 std::mutex hooks_mutex;
 std::mutex state_mutex;
 std::mutex submission_mutex;
 bool saw_draw = false;
-
-template<class... Args>
-void log(const char* format, Args... args) {
-    const auto file = output.load();
-    if (file == INVALID_HANDLE_VALUE) return;
-    char line[512];
-    const int length = sprintf_s(line, format, args...);
-    if (length > 0) {
-        DWORD written = 0;
-        WriteFile(file, line, static_cast<DWORD>(length), &written, nullptr);
-    }
-}
 
 bool replace(void** slot, void* next) {
     DWORD protection;
@@ -286,6 +274,7 @@ struct ListState {
     std::vector<mhwi::MeshUpload> mesh_uploads;
     mhwi::VertexB1 b1;
     std::vector<Candidate> candidates;
+    bool incomplete_candidates = false;
 };
 std::unordered_map<ID3D12CommandList*, ListState> lists;
 std::unordered_map<D3D12_GPU_VIRTUAL_ADDRESS, std::weak_ptr<mhwi::VerifiedMeshStream>> mesh_resources;
@@ -386,6 +375,7 @@ void STDMETHODCALLTYPE clear(List* list, Pipeline* pipeline) {
     Clear::original(list)(list, pipeline);
     std::lock_guard lock(state_mutex);
     auto& state = lists[list];
+    const bool incomplete = state.incomplete_candidates;
     auto candidates = std::move(state.candidates);
     auto mesh_uploads = std::move(state.mesh_uploads);
     const auto recording = state.recording;
@@ -393,6 +383,7 @@ void STDMETHODCALLTYPE clear(List* list, Pipeline* pipeline) {
     state = {};
     state.recording = recording;
     state.last_queue = queue;
+    state.incomplete_candidates = incomplete;
     state.candidates = std::move(candidates);
     state.mesh_uploads = std::move(mesh_uploads);
     state.pipeline = pipeline;
@@ -446,6 +437,7 @@ void STDMETHODCALLTYPE set_cbv(List* list, UINT parameter, D3D12_GPU_VIRTUAL_ADD
 void lose_history(List* list, bool keep_recording_state) {
     std::lock_guard lock(state_mutex);
     auto& state = lists[list];
+    const bool incomplete = state.incomplete_candidates;
     auto candidates = std::move(state.candidates);
     auto mesh_uploads = std::move(state.mesh_uploads);
     const auto recording = state.recording;
@@ -460,6 +452,7 @@ void lose_history(List* list, bool keep_recording_state) {
     state.last_queue = queue;
     state.has_reset = has_reset;
     state.predicated = predicated;
+    state.incomplete_candidates = incomplete;
     state.candidates = std::move(candidates);
     state.mesh_uploads = std::move(mesh_uploads);
 }
@@ -501,79 +494,87 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
     D3D12_VERTEX_BUFFER_VIEW original_vertex{}, deformed_vertex{};
     {
         std::lock_guard lock(state_mutex);
-        auto& state = lists[list];
-        const SampledRecord* record = nullptr;
-        DrawTarget record_target{};
-        std::array<mhwi::MeshBinding, 2> record_bindings{};
-        UINT prefix{};
-        if (instances == 1 && !first) for (const auto& [target, sample] : frame_records) {
-            const auto& preview = *sample.preview;
-            if (preview.revision != sample.revision) continue;
-            const auto view = mhwi::record_view(preview.data.geometry, state.vertex, state.index, indices, start, base);
-            if (!view) continue;
-            const auto v = mesh_resources.find(view->vb_resource), i = mesh_resources.find(view->ib_resource);
-            if (v == mesh_resources.end() || i == mesh_resources.end()) continue;
-            const auto vb = v->second.lock(), ib = i->second.lock();
-            const auto id = preview.record_draw;
-            if (!vb || !ib || !vb->ready() || !ib->ready() ||
-                !vb->record_vertices.count(id) || !ib->record_indices.count(id)) continue;
-            if (record) { record = nullptr; break; }
-            record = &sample;
-            record_target = target;
-            record_bindings = {mhwi::MeshBinding{vb,vb->generation}, mhwi::MeshBinding{ib,ib->generation}};
-            prefix = view->prefix;
-        }
-        if (record ||
-            (!saw_draw && state.pipeline && state.root && state.cbv_writes)) {
-            saw_draw = true;
-            log("draw list=%p pso=%p root=%p reset=%d cbv_writes=%u slot21=0x%llx indices=%u instances=%u start=%u base=%d first=%u\n",
-                static_cast<void*>(list), static_cast<void*>(state.pipeline), static_cast<void*>(state.root),
-                state.has_reset, state.cbv_writes, state.parameter21, indices, instances, start, base, first);
-        }
-        if (record) {
-            const auto pipeline = metadata<DrawPipeline>(state.pipeline, pipeline_tag);
-            const auto pass = pipeline ? pipeline->pass : mhwi::EquipmentDrawPass::none;
-            if (output.load() != INVALID_HANDLE_VALUE && frame % 120 == 0)
-                log("record_binding frame=%llu part=%u lod0=%u physical=%u pass=%d family=%d vb=0x%llx ib=0x%llx prefix=%u stride=%u start=%u count=%u base=%d\n",
-                    frame+1, record_target.first, record_target.second, record->preview->data.geometry.record,
-                    static_cast<int>(pass), pipeline ? static_cast<int>(pipeline->family) : -1,
-                    state.vertex.BufferLocation, state.index.BufferLocation, prefix, state.vertex.StrideInBytes,
-                    start, indices, base);
-            log("classification pso_seen=%d pass=%d b1=%d addr=0x%llx dsv=0x%llx index=0x%llx b3=0x%llx\n",
-                pipeline.has_value(), static_cast<int>(pass), static_cast<int>(state.b1.binding().state),
-                state.b1.binding().address, static_cast<unsigned long long>(state.dsv), state.index.BufferLocation, state.parameter21);
-            if (pass != mhwi::EquipmentDrawPass::none) {
-                PairKey key{state.dsv, state.index.BufferLocation + UINT64(start) * 2, state.parameter21,
-                                  state.index.SizeInBytes, state.index.Format};
-                const auto binding = state.b1.binding();
-                std::shared_ptr<WeightPair> pair;
-                const auto vertices = record_bindings[0].stream.lock();
-                const bool leg_depth = pipeline->family == mhwi::ShaderFamily::leg && pass == mhwi::EquipmentDrawPass::depth;
-                const bool slot5_depth = pipeline->family == mhwi::ShaderFamily::equipment_depth_slot5;
-                if (leg_depth)
-                    std::get<2>(key) = state.parameter12;
-                if (slot5_depth) std::get<2>(key) = state.parameter5;
-                const UINT owner_slot = slot5_depth ? 5u : leg_depth ? 12u : 21u;
-                // New slot-12 pairs require proof from both the PSO and the currently bound root.
-                // Legacy depth shaders retain their fallback for roots created before observation.
-                const bool owner_layout = pipeline->require_verified_root
-                    ? pipeline->model_parameter == owner_slot && state.model_parameter == owner_slot
-                    : state.model_parameter.value_or(pipeline->model_parameter) == owner_slot ||
-                      (!state.model_parameter && pipeline->model_parameter == UINT_MAX && (slot5_depth || leg_depth));
-                if (can_submit_weights && predicates_ready && state.last_queue == target_queue.Get() &&
-                    record->requested && pipeline->record_layout && owner_layout && vertices &&
-                    state.has_reset && !state.predicated && (state.dsv || pass == mhwi::EquipmentDrawPass::forward)) {
-                    pair = record_weight(key, pass, record_target, vertices, *record, prefix);
-                    if (pair) {
-                        gate_offset = predicate_offset(*pair->slot, pass);
-                        original_vertex = state.vertex;
-                        deformed_vertex = {equipment_vertices[*pair->slot].buffer->GetGPUVirtualAddress(),
-                                           prefix + record->preview->data.geometry.vertices * state.vertex.StrideInBytes,
-                                           state.vertex.StrideInBytes};
-                    }
-                }
-                state.candidates.push_back({pass, key, binding, std::move(pair), state.recording, false, record_bindings});
+        // Only tracked recordings can supply proof for an instrumented draw.
+        const auto entry = lists.find(list);
+        if (entry != lists.end()) try {
+            auto& state = entry->second;
+            const SampledRecord* record = nullptr;
+            DrawTarget record_target{};
+            std::array<mhwi::MeshBinding, 2> record_bindings{};
+            UINT prefix{};
+            if (instances == 1 && !first) for (const auto& [target, sample] : frame_records) {
+                const auto& preview = *sample.preview;
+                if (preview.revision != sample.revision) continue;
+                const auto view = mhwi::record_view(preview.data.geometry, state.vertex, state.index, indices, start, base);
+                if (!view) continue;
+                const auto v = mesh_resources.find(view->vb_resource), i = mesh_resources.find(view->ib_resource);
+                if (v == mesh_resources.end() || i == mesh_resources.end()) continue;
+                const auto vb = v->second.lock(), ib = i->second.lock();
+                const auto id = preview.record_draw;
+                if (!vb || !ib || !vb->ready() || !ib->ready() ||
+                    !vb->record_vertices.count(id) || !ib->record_indices.count(id)) continue;
+                if (record) { record = nullptr; break; }
+                record = &sample;
+                record_target = target;
+                record_bindings = {mhwi::MeshBinding{vb,vb->generation}, mhwi::MeshBinding{ib,ib->generation}};
+                prefix = view->prefix;
             }
+            if (record ||
+                (!saw_draw && state.pipeline && state.root && state.cbv_writes)) {
+                saw_draw = true;
+                log("draw list=%p pso=%p root=%p reset=%d cbv_writes=%u slot21=0x%llx indices=%u instances=%u start=%u base=%d first=%u\n",
+                    static_cast<void*>(list), static_cast<void*>(state.pipeline), static_cast<void*>(state.root),
+                    state.has_reset, state.cbv_writes, state.parameter21, indices, instances, start, base, first);
+            }
+            if (record) {
+                const auto pipeline = metadata<DrawPipeline>(state.pipeline, pipeline_tag);
+                const auto pass = pipeline ? pipeline->pass : mhwi::EquipmentDrawPass::none;
+                if (observer_output.load() != INVALID_HANDLE_VALUE && frame % 120 == 0)
+                    log("record_binding frame=%llu part=%u lod0=%u physical=%u pass=%d family=%d vb=0x%llx ib=0x%llx prefix=%u stride=%u start=%u count=%u base=%d\n",
+                        frame+1, record_target.first, record_target.second, record->preview->data.geometry.record,
+                        static_cast<int>(pass), pipeline ? static_cast<int>(pipeline->family) : -1,
+                        state.vertex.BufferLocation, state.index.BufferLocation, prefix, state.vertex.StrideInBytes,
+                        start, indices, base);
+                log("classification pso_seen=%d pass=%d b1=%d addr=0x%llx dsv=0x%llx index=0x%llx b3=0x%llx\n",
+                    pipeline.has_value(), static_cast<int>(pass), static_cast<int>(state.b1.binding().state),
+                    state.b1.binding().address, static_cast<unsigned long long>(state.dsv), state.index.BufferLocation, state.parameter21);
+                if (pass != mhwi::EquipmentDrawPass::none) {
+                    PairKey key{state.dsv, state.index.BufferLocation + UINT64(start) * 2, state.parameter21,
+                                      state.index.SizeInBytes, state.index.Format};
+                    const auto binding = state.b1.binding();
+                    std::shared_ptr<WeightPair> pair;
+                    const auto vertices = record_bindings[0].stream.lock();
+                    const bool leg_depth = pipeline->family == mhwi::ShaderFamily::leg && pass == mhwi::EquipmentDrawPass::depth;
+                    const bool slot5_depth = pipeline->family == mhwi::ShaderFamily::equipment_depth_slot5;
+                    if (leg_depth)
+                        std::get<2>(key) = state.parameter12;
+                    if (slot5_depth) std::get<2>(key) = state.parameter5;
+                    const UINT owner_slot = slot5_depth ? 5u : leg_depth ? 12u : 21u;
+                    // New slot-12 pairs require proof from both the PSO and the currently bound root.
+                    // Legacy depth shaders retain their fallback for roots created before observation.
+                    const bool owner_layout = pipeline->require_verified_root
+                        ? pipeline->model_parameter == owner_slot && state.model_parameter == owner_slot
+                        : state.model_parameter.value_or(pipeline->model_parameter) == owner_slot ||
+                          (!state.model_parameter && pipeline->model_parameter == UINT_MAX && (slot5_depth || leg_depth));
+                    if (can_submit_weights && predicates_ready && state.last_queue == target_queue.Get() &&
+                        record->requested && pipeline->record_layout && owner_layout && vertices &&
+                        state.has_reset && !state.predicated && (state.dsv || pass == mhwi::EquipmentDrawPass::forward)) {
+                        pair = record_weight(key, pass, record_target, vertices, *record, prefix);
+                        if (pair) {
+                            gate_offset = predicate_offset(*pair->slot, pass);
+                            original_vertex = state.vertex;
+                            deformed_vertex = {equipment_vertices[*pair->slot].buffer->GetGPUVirtualAddress(),
+                                               prefix + record->preview->data.geometry.vertices * state.vertex.StrideInBytes,
+                                               state.vertex.StrideInBytes};
+                        }
+                    }
+                    state.candidates.push_back({pass, key, binding, std::move(pair), state.recording, false, record_bindings});
+                }
+            }
+        } catch (const std::bad_alloc&) {
+            entry->second.incomplete_candidates = true;
+            deformed_vertex = {};
+            log_author("draw preparation", "current wear", "allocation unavailable");
         }
     }
     if (!deformed_vertex.BufferLocation) {
@@ -642,6 +643,7 @@ bool find_visible_draws(const std::vector<Candidate>& candidates, std::size_t fi
     return matches == 2 && second > first;
 }
 
+bool lost_observations = false; // Protected by state_mutex.
 void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const* command_lists) {
     const auto next = Submit::original(queue);
     static thread_local bool forwarding = false;
@@ -650,86 +652,125 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
         return;
     }
     std::unique_lock lock(state_mutex);
-    std::vector<Candidate> batch;
-    std::vector<mhwi::MeshUpload> uploads;
+    bool tracked = false;
     for (UINT i = 0; i < count; ++i) {
-        const auto entry = lists.find(command_lists[i]);
-        if (entry == lists.end()) continue;
-        entry->second.last_queue = queue;
-        batch.insert(batch.end(), entry->second.candidates.begin(), entry->second.candidates.end());
-        const auto& recorded = entry->second.mesh_uploads;
-        uploads.insert(uploads.end(), recorded.begin(), recorded.end());
+        const auto it = lists.find(command_lists[i]);
+        if (it == lists.end()) continue;
+        it->second.last_queue = queue;
+        tracked |= !it->second.candidates.empty() || !it->second.mesh_uploads.empty() || it->second.incomplete_candidates;
     }
-    // The capture layer also submits its own internal direct lists.
-    // Lists with no equipment candidates never touch the predicate or weight slots.
     lock.unlock();
-    if (batch.empty() && uploads.empty()) {
+    if (!tracked) {
         next(queue, count, command_lists);
         return;
     }
     std::lock_guard submit_lock(submission_mutex);
     lock.lock();
-
-    std::unordered_map<mhwi::VerifiedMeshStream*, bool> matching_uploads;
-    for (const auto& copy : uploads) {
-        copy.proof->completion.Reset();
-        ++copy.proof->generation;
-        matching_uploads[copy.proof.get()] = mhwi::verify_record_copy(copy);
-    }
-
     using PairPositions = std::pair<std::size_t, std::size_t>;
+    std::vector<Candidate> batch;
+    std::vector<mhwi::MeshUpload> uploads;
+    std::optional<std::unordered_map<mhwi::VerifiedMeshStream*, bool>> matching_uploads;
     std::vector<PairPositions> pairs;
     std::array<PairPositions, pair_capacity> selected{};
-    unsigned eligible = 0;
-    const bool references = std::any_of(batch.begin(), batch.end(), [](const auto& c) { return !!c.weight; });
-    if (references) refresh_equipment();
-    const auto player = catalogue.snapshot.player;
-    for (std::size_t i = 0; i < batch.size(); ++i) {
-        std::size_t color = 0;
-        if (!find_visible_draws(batch, i, color)) continue;
-        pairs.emplace_back(i, color);
-        const auto& weight = batch[i].weight;
-        const auto owner = weight && weight->part ? attachments[weight->part - 1].snapshot.owner : player;
-        if (weight && !draw_belongs_to(std::get<2>(batch[i].key), owner)) continue;
-        // A wear can change between recording and submission. Only current
-        // pairs participate in ambiguity checks and atomic group availability.
-        if (!weight || weight->sampled_frame != frame) continue;
-        const auto generation = weight->part ? attachments[weight->part - 1].generation : catalogue.generation;
-        if (weight->generation != generation) continue;
-        if (!weight->record_weights.empty()) {
-            const auto it = frame_records.find(weight->target);
-            if (it == frame_records.end() || it->second.preview->revision != weight->revision) continue;
-        }
-        if (weight == batch[color].weight && batch[i].mesh[0].current() && batch[i].mesh[1].current() &&
-               batch[color].mesh[0].current() && batch[color].mesh[1].current()) {
-            if (eligible < selected.size()) selected[eligible] = pairs.back();
-            ++eligible;
-        }
-    }
-    unsigned selected_count = eligible <= pair_capacity ? eligible : 0;
-    TargetSet available, ambiguous;
-    for (unsigned i = 0; i < selected_count; ++i) {
-        const auto& weight = batch[selected[i].first].weight;
-        if (!available.insert(weight->target).second) ambiguous.insert(weight->target);
-    }
-    ambiguous_targets.insert(ambiguous.begin(), ambiguous.end());
+    std::array<std::shared_ptr<const unsigned>, pair_capacity> fallback_leases{};
     EnabledSlots enabled{};
-    unsigned ready = 0;
-    for (unsigned i = 0; i < selected_count; ++i) {
-        const auto& weight = batch[selected[i].first].weight;
-        if (ambiguous.count(weight->target)) continue;
-        selected[ready++] = selected[i];
-    }
-    selected_count = ready;
-    for (unsigned i = 0; i < selected_count; ++i) {
-        const auto& weight = batch[selected[i].first].weight;
-        enabled[i] = PredicateRange{*weight->slot, weight->first_pass == mhwi::EquipmentDrawPass::forward ? 1u : 2u};
+    unsigned eligible = 0, selected_count = 0;
+    bool references = false, incomplete = false;
+    // Only this preparation region may abandon a batch. No GPU command has been submitted yet.
+    try {
+        for (UINT i = 0; i < count; ++i) {
+            const auto it = lists.find(command_lists[i]);
+            if (it == lists.end()) continue;
+            const auto& state = it->second;
+            incomplete |= state.incomplete_candidates;
+            batch.insert(batch.end(),state.candidates.begin(),state.candidates.end());
+            uploads.insert(uploads.end(),state.mesh_uploads.begin(),state.mesh_uploads.end());
+        }
+        if (!uploads.empty()) matching_uploads.emplace();
+        for (const auto& copy : uploads) {
+            copy.proof->completion.Reset();
+            ++copy.proof->generation;
+            (*matching_uploads)[copy.proof.get()] = mhwi::verify_record_copy(copy);
+        }
+
+        references = std::any_of(batch.begin(), batch.end(), [](const auto& c) { return !!c.weight; });
+        if (references) refresh_equipment();
+        const auto player = catalogue.snapshot.player;
+        for (std::size_t i = 0; i < batch.size(); ++i) {
+            std::size_t color = 0;
+            if (!find_visible_draws(batch, i, color)) continue;
+            pairs.emplace_back(i, color);
+            const auto& weight = batch[i].weight;
+            const auto owner = weight && weight->part ? attachments[weight->part - 1].snapshot.owner : player;
+            if (weight && !draw_belongs_to(std::get<2>(batch[i].key), owner)) continue;
+            // A wear can change between recording and submission. Only current
+            // pairs participate in ambiguity checks and atomic group availability.
+            if (!weight || weight->sampled_frame != frame) continue;
+            const auto generation = weight->part ? attachments[weight->part - 1].generation : catalogue.generation;
+            if (weight->generation != generation) continue;
+            if (!weight->record_weights.empty()) {
+                const auto it = frame_records.find(weight->target);
+                if (it == frame_records.end() || it->second.preview->revision != weight->revision) continue;
+            }
+            if (weight == batch[color].weight && batch[i].mesh[0].current() && batch[i].mesh[1].current() &&
+                   batch[color].mesh[0].current() && batch[color].mesh[1].current()) {
+                if (eligible < selected.size()) selected[eligible] = pairs.back();
+                ++eligible;
+            }
+        }
+        selected_count = !incomplete && eligible <= pair_capacity ? eligible : 0;
+        TargetSet available, ambiguous;
+        for (unsigned i = 0; i < selected_count; ++i) {
+            const auto& weight = batch[selected[i].first].weight;
+            if (!available.insert(weight->target).second) ambiguous.insert(weight->target);
+        }
+        ambiguous_targets.insert(ambiguous.begin(), ambiguous.end());
+        unsigned ready = 0;
+        for (unsigned i = 0; i < selected_count; ++i) {
+            const auto& weight = batch[selected[i].first].weight;
+            if (ambiguous.count(weight->target)) continue;
+            selected[ready++] = selected[i];
+        }
+        selected_count = ready;
+        for (unsigned i = 0; i < selected_count; ++i) {
+            const auto& weight = batch[selected[i].first].weight;
+            enabled[i] = PredicateRange{*weight->slot, weight->first_pass == mhwi::EquipmentDrawPass::forward ? 1u : 2u};
+        }
+
+        if (can_submit_weights && !target_queue && !pairs.empty() && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
+            target_queue = queue;
+            log("inferred target_graphics_queue=%p from native pair\n", static_cast<void*>(queue));
+        }
+    } catch (const std::bad_alloc&) {
+        // Every instrumented draw has an initialized gate, and clears that gate
+        // after its two branches. Without an enabling prologue it executes native.
+        // Pin every recorded slot until the real submission gets a retirement fence.
+        for (UINT i = 0; i < count; ++i) {
+            const auto it = lists.find(command_lists[i]);
+            if (it == lists.end()) continue;
+            for (const auto& c : it->second.candidates) {
+                if (!c.weight) continue;
+                const auto& lease = c.weight->slot;
+                fallback_leases[*lease] = lease;
+                references = true;
+                const auto found = pending.find(c.key);
+                if (found != pending.end() && found->second.lock() == c.weight) pending.erase(found);
+            }
+            for (const auto& copy : it->second.mesh_uploads) {
+                copy.proof->completion.Reset();
+                ++copy.proof->generation;
+            }
+        }
+        matching_uploads.reset();
+        pairs.clear();
+        batch.clear();
+        enabled = {};
+        selected_count = 0;
+        lost_observations = true;
+        observed_targets.clear();
+        log_author("submit preparation","current batch","allocation unavailable");
     }
 
-    if (can_submit_weights && !target_queue && !pairs.empty() && queue->GetDesc().Type == D3D12_COMMAND_LIST_TYPE_DIRECT) {
-        target_queue = queue;
-        log("inferred target_graphics_queue=%p from native pair\n", static_cast<void*>(queue));
-    }
     const bool target = queue == target_queue.Get();
     const bool changed_queue = references && last_signaling_queue && last_signaling_queue.Get() != queue;
     if (changed_queue) {
@@ -759,7 +800,7 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
 
     next(queue, count, command_lists);
     ComPtr<ID3D12Fence> upload_done;
-    if (std::any_of(matching_uploads.begin(), matching_uploads.end(), [](const auto& item) { return item.second; })) {
+    if (matching_uploads && std::any_of(matching_uploads->begin(), matching_uploads->end(), [](const auto& item) { return item.second; })) {
         ComPtr<ID3D12Device> device;
         if (FAILED(queue->GetDevice(IID_PPV_ARGS(&device))) ||
             FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&upload_done))) ||
@@ -771,15 +812,21 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
     const bool signaled = !(references || control) || SUCCEEDED(queue->Signal(fence.Get(), previous_fence + 1));
     forwarding = false;
     lock.lock();
-    if (control && signaled) for (unsigned i = 0; i < selected_count; ++i) {
-        const auto& c = batch[selected[i].first];
-        const auto& w = *c.weight;
-        if (w.sampled_frame == frame &&
-            !observed_targets.emplace(w.target, ObservedTarget{w.generation, c.mesh}).second)
-            ambiguous_targets.insert(w.target);
+    // Observation is optional; fence retirement below must still run after submitting real work.
+    try {
+        if (control && signaled && !lost_observations) for (unsigned i = 0; i < selected_count; ++i) {
+            const auto& c = batch[selected[i].first];
+            const auto& w = *c.weight;
+            if (w.sampled_frame == frame &&
+                !observed_targets.emplace(w.target, ObservedTarget{w.generation, c.mesh}).second)
+                ambiguous_targets.insert(w.target);
+        }
+    } catch (const std::bad_alloc&) {
+        lost_observations = true;
+        observed_targets.clear();
     }
     if (upload_done) {
-        for (auto [proof, matches] : matching_uploads) {
+        for (auto [proof, matches] : *matching_uploads) {
             if (!matches) continue;
             proof->completion = upload_done;
             log("mesh verified address=0x%llx queue=%d\n", proof->address, queue->GetDesc().Type);
@@ -799,6 +846,8 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
             log("fallback reason=queue_signal_failed\n");
         }
         if (control) control->last_submission = retire;
+        for (const auto& lease : fallback_leases)
+            if (lease) shape_slots.submitted(*lease, retire);
         for (const auto& candidate : batch) {
             const auto& weight = candidate.weight;
             if (!weight) continue;
@@ -869,8 +918,17 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT fla
         std::lock_guard submit_lock(submission_mutex);
         std::lock_guard lock(state_mutex);
         ++frame;
+        lost_observations = false;
         refresh_equipment();
-        sample_verified_draws();
+        try {
+            sample_verified_draws();
+        } catch (const std::bad_alloc&) {
+            frame_records.clear();
+            observed_targets.clear();
+            ambiguous_targets.clear();
+            pending.clear();
+            log_author("frame sample", "current wear", "allocation unavailable");
+        }
         for (auto entry = pending.begin(); entry != pending.end();) {
             if (entry->second.expired()) entry = pending.erase(entry);
             else ++entry;
@@ -1125,11 +1183,11 @@ bool known_executable(const std::filesystem::path& path) {
 
 #include "equipment_startup.inc"
 
-DWORD WINAPI observe_existing_device(void*) {
+DWORD WINAPI observe_existing_device(void*) try {
     wchar_t log_path[MAX_PATH];
     const auto length = GetEnvironmentVariableW(L"MHWI_OBSERVER_LOG", log_path, ARRAYSIZE(log_path));
     if (length && length < ARRAYSIZE(log_path)) {
-        output = CreateFileW(log_path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+        observer_output = CreateFileW(log_path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
                              FILE_ATTRIBUTE_NORMAL, nullptr);
     }
     log("probe pid=%lu stage=%u\n", GetCurrentProcessId(), 3u);
@@ -1176,8 +1234,7 @@ DWORD WINAPI observe_existing_device(void*) {
         startup_depth_identity = startup_depth_root_identity(device.Get());
         // The game can create its body depth and color pipelines while shape files are loading.
         const bool pipelines = CreatePipeline::install(device.Get(), create_pipeline);
-        load_equipment_files(plugin);
-        equipment_reader_ready.store(true);
+        if (!load_equipment_files(plugin)) return 5;
         const bool mesh_resources_hooked = CreateCommitted::install(device.Get(), create_committed);
         const bool weight_buffer = !installed_equipment.previews.empty() && startup_root && initialize_weights(device.Get());
         const bool roots = CreateRoot::install(device.Get(), create_root);
@@ -1238,6 +1295,12 @@ DWORD WINAPI observe_existing_device(void*) {
     }
     log("swapchain not observed in 30 seconds\n");
     return 4;
+} catch (...) {
+    std::lock_guard lock(state_mutex);
+    can_submit_weights = false;
+    runtime_ready.store(false);
+    log_author("observer startup", "catalogue", "initialization failed");
+    return 5;
 }
 }
 

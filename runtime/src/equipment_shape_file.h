@@ -12,6 +12,8 @@
 #include <regex>
 #include <set>
 #include <stdexcept>
+#include <string_view>
+#include <memory>
 
 namespace mhwi::equipment {
 
@@ -100,6 +102,9 @@ inline Geometry geometry_at(const std::vector<unsigned char>& data, unsigned lod
             g.vertices*g.stride > vb_bytes-g.vertex_data_offset_bytes || !g.indices || g.indices%3 ||
             uint64_t(g.first_index)+g.indices > ib_bytes/2)
             throw std::runtime_error("invalid MOD3 submesh ranges");
+        author::Charge position_charge;
+        position_charge.add(author::multiply(g.vertices, 12), "position hashing");
+        author::checkpoint("positions");
         std::vector<unsigned char> positions(g.vertices*12);
         for (unsigned v = 0; v < g.vertices; ++v)
             std::memcpy(positions.data()+12*v, h+vb+g.vertex_data_offset_bytes+v*g.stride, 12);
@@ -116,13 +121,19 @@ inline Geometry geometry_at(const std::vector<unsigned char>& data, unsigned lod
     throw std::runtime_error("base_mismatch: LOD 0 submesh " + std::to_string(lod0) + " absent");
 }
 
-inline std::vector<unsigned char> read_model(const std::filesystem::path& root, const std::string& model) {
+inline std::vector<unsigned char> read_model(const std::filesystem::path& root, const std::string& model,
+                                             author::Charge* scratch = nullptr) {
     std::ifstream file(root / model, std::ios::binary | std::ios::ate);
     const auto size = file.tellg();
     if (size < 0) throw std::runtime_error("cannot open " + (root/model).u8string());
-    std::vector<unsigned char> bytes(static_cast<size_t>(size));
+    const auto count = author::checked(static_cast<uint64_t>(size), author::limits.model, "MOD3 bytes");
+    if (scratch) scratch->add(count, "MOD3 buffer");
+    author::checkpoint("model");
+    std::vector<unsigned char> bytes(count);
     if (!file.seekg(0).read(reinterpret_cast<char*>(bytes.data()), size))
         throw std::runtime_error("cannot read " + model);
+    if (file.peek() != std::char_traits<char>::eof() || file.bad())
+        throw std::runtime_error("cannot verify changed MOD3: " + model);
     return bytes;
 }
 
@@ -142,8 +153,13 @@ struct PackedGeometry {
     void read(std::istream& input) {
         std::string model, digest;
         unsigned count;
-        while (input >> model >> digest >> count) {
-            digests.emplace(model, digest);
+        auto valid_digest = [](const std::string& value) {
+            return value.size()==64 && value.find_first_not_of("0123456789abcdef")==std::string::npos;
+        };
+        while (input >> model) {
+            if (!(input >> digest >> count) || !valid_digest(digest) || count>UINT16_MAX ||
+                !digests.emplace(model,digest).second)
+                throw std::runtime_error("invalid packed index header");
             for (unsigned i = 0; i < count; ++i) {
                 Geometry g{};
                 unsigned ordinal;
@@ -151,7 +167,13 @@ struct PackedGeometry {
                       >> g.index_base >> g.stream_offset >> g.vertices_before >> g.vertex_data_offset_bytes
                       >> g.vb_bytes >> g.ib_bytes >> g.positions >> g.topology))
                     throw std::runtime_error("invalid packed geometry: " + model);
-                records.emplace(TargetId{model, ordinal}, std::move(g));
+                if (ordinal>=UINT16_MAX || !g.vertices || g.vertices>UINT16_MAX || g.stride<12 ||
+                    g.stride>UINT8_MAX || !g.indices || g.indices%3 ||
+                    g.vertex_data_offset_bytes!=g.stream_offset+uint64_t(g.stride)*(uint64_t(g.index_base)+g.vertices_before) ||
+                    g.vertex_data_offset_bytes>g.vb_bytes || uint64_t(g.stride)*g.vertices>g.vb_bytes-g.vertex_data_offset_bytes ||
+                    uint64_t(g.first_index)+g.indices>g.ib_bytes/2 || !valid_digest(g.positions) || !valid_digest(g.topology) ||
+                    !records.emplace(TargetId{model,ordinal},std::move(g)).second)
+                    throw std::runtime_error("invalid packed index record");
             }
         }
     }
@@ -167,7 +189,10 @@ struct ModelSource {
         return nullptr;
     }
     Geometry geometry(const std::string& model, unsigned ordinal) const {
-        if (const auto* root = file_root(model)) return geometry_at(read_model(*root, model), ordinal);
+        if (const auto* root = file_root(model)) {
+            author::Charge scratch;
+            return geometry_at(read_model(*root, model, &scratch), ordinal);
+        }
         if (!packed->digests.count(model)) throw std::runtime_error("cannot verify packed model: " + model);
         auto it = packed->records.find({model, ordinal});
         if (it == packed->records.end())
@@ -176,18 +201,22 @@ struct ModelSource {
     }
 };
 
-inline void load_stock_sources(HMODULE module, PackedGeometry& packed, std::filesystem::path& extracted) {
+inline bool load_stock_sources(HMODULE module, PackedGeometry& packed, std::filesystem::path& extracted) {
     wchar_t buffer[32768];
     const auto length = GetEnvironmentVariableW(L"MHWI_PACKED_MODEL_ROOT", buffer, ARRAYSIZE(buffer));
     if (length && length < ARRAYSIZE(buffer)) extracted = buffer;
     const auto resource = FindResourceW(module, MAKEINTRESOURCEW(105), MAKEINTRESOURCEW(10));
-    if (resource) {
-        const auto* data = static_cast<const char*>(LockResource(LoadResource(module, resource)));
-        if (data) {
-            std::istringstream input(std::string(data, SizeofResource(module, resource)));
-            packed.read(input);
-        }
-    }
+    if (!resource) return false;
+    const auto size = SizeofResource(module,resource);
+    const auto* data = static_cast<const char*>(LockResource(LoadResource(module,resource)));
+    if (!data || !size) return false;
+    std::istringstream input(std::string(data,size));
+    input.exceptions(std::ios::badbit);
+    PackedGeometry parsed;
+    parsed.read(input);
+    if (!input.eof() || parsed.records.empty()) return false;
+    packed = std::move(parsed);
+    return true;
 }
 
 inline std::string resource_directory(const std::filesystem::path& directory, const std::filesystem::path& root) {
@@ -198,21 +227,28 @@ inline std::string resource_directory(const std::filesystem::path& directory, co
     return absolute(directory).lexically_relative(absolute(root)).generic_u8string();
 }
 
-inline std::set<std::string> model_candidates(const ModelSource& source, const std::string& directory) {
+inline std::set<std::string> model_candidates(const ModelSource& source, const std::string& directory,
+                                              author::Charge& scratch) {
     namespace fs = std::filesystem;
     const std::string prefix = directory + "/";
     std::set<std::string> models;
+    auto add = [&](const std::string& candidate) {
+        if (models.count(candidate)) return;
+        // Covers the candidate node, match/failure lists and transient copies.
+        scratch.add(512 + author::multiply(candidate.size()+1, 12), "model candidates");
+        models.insert(candidate);
+    };
     if (source.packed) {
         const auto& stock = source.packed->digests;
         for (auto it = stock.lower_bound(prefix); it != stock.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it)
-            models.insert(it->first);
+            add(it->first);
     }
     for (const auto* root : {&source.native, source.extracted}) {
         if (!root || root->empty() || !fs::exists(*root / directory)) continue;
         for (const auto& entry : fs::directory_iterator(*root / directory)) {
             if (_wcsicmp(entry.path().extension().c_str(), L".mod3")) continue;
             const auto name = normalized_model_path(entry.path().filename().u8string());
-            if (equipment_model_name(name)) models.insert(prefix + name);
+            if (equipment_model_name(name)) add(prefix + name);
         }
     }
     return models;
@@ -257,19 +293,35 @@ inline bool same_geometry(const Geometry& a, const Geometry& b) {
     return geometry_difference(a, b) == nullptr;
 }
 
+struct MatchClaims {
+    author::Charge workspace;
+    std::vector<TargetId> targets, unreadable;
+};
 struct UnmatchedModels : std::runtime_error {
-    std::vector<TargetId> mismatches, unreadable;
-    explicit UnmatchedModels(const std::string& reason) : std::runtime_error(reason) {}
+    std::shared_ptr<MatchClaims> claims;
+    explicit UnmatchedModels(const std::string& reason) : std::runtime_error(reason), claims(std::make_shared<MatchClaims>()) {}
 };
 
 struct AmbiguousModels : std::runtime_error {
-    std::vector<TargetId> targets;
-    explicit AmbiguousModels(std::vector<TargetId> matches)
-        : std::runtime_error("ambiguous models"), targets(std::move(matches)) {}
+    std::shared_ptr<MatchClaims> claims;
+    AmbiguousModels(std::vector<TargetId> matches, author::Charge& scratch)
+        : std::runtime_error("ambiguous models"), claims(std::make_shared<MatchClaims>()) {
+        claims->workspace.swap(scratch);
+        claims->targets = std::move(matches);
+    }
+};
+
+// A reload has exactly one registered model and needs no allocating claim/error list.
+struct RegisteredModelFailure : std::exception {
+    bool mismatch;
+    const char* description;
+    RegisteredModelFailure(bool differs, const char* detail) noexcept : mismatch(differs), description(detail) {}
+    const char* what() const noexcept override { return description; }
 };
 
 inline Geometry match_installed_model(const ModelSource& source, const std::set<std::string>& models,
-                                      const Geometry& declared, TargetId& id, std::vector<TargetId>& matches) {
+                                      const Geometry& declared, TargetId& id, std::vector<TargetId>& matches,
+                                      author::Charge& scratch, bool registered) {
     Geometry matched{};
     std::vector<TargetId> unavailable, mismatch;
     std::string details;
@@ -279,48 +331,71 @@ inline Geometry match_installed_model(const ModelSource& source, const std::set<
                 throw std::runtime_error("cannot verify packed record");
             const auto actual = source.geometry(model, id.second);
             if (const auto* diff = geometry_difference(declared, actual)) {
+                if (registered) throw RegisteredModelFailure(true,diff);
                 mismatch.emplace_back(model, id.second);
-                details += model + " (" + diff + ") ";
+                if (details.size() < 512) details += model + " (" + diff + ") ";
             } else {
                 matches.emplace_back(model, id.second);
                 matched = actual;
             }
         } catch (const std::runtime_error& e) {
-            const std::string reason = e.what();
-            auto& failures = reason.rfind("base_mismatch:", 0) == 0 ? mismatch : unavailable;
+            const std::string_view reason = e.what();
+            const bool differs = reason.rfind("base_mismatch:",0)==0;
+            if (registered) throw RegisteredModelFailure(differs, differs ? "registered geometry mismatch" : "registered geometry unavailable");
+            auto& failures = differs ? mismatch : unavailable;
             failures.emplace_back(model, id.second);
-            details += model + " (" + reason + ") ";
+            if (details.size() < 512) details.append(model).append(" (").append(reason).append(") ");
         }
     }
     if (matches.empty()) {
         if (models.empty()) throw std::runtime_error("cannot verify geometry: " + id.first);
         UnmatchedModels error((unavailable.empty() ? "base_mismatch: " : "cannot verify geometry: ") + details);
-        error.mismatches = std::move(mismatch);
-        error.unreadable = std::move(unavailable);
+        error.claims->workspace.swap(scratch);
+        error.claims->targets = std::move(mismatch);
+        error.claims->unreadable = std::move(unavailable);
         throw error;
     }
     if (matches.size() == 1) id = matches.front();
     return matched;
 }
 
+inline int shape_length_slot() {
+    static const int slot = std::ios_base::xalloc();
+    return slot;
+}
+
 inline Submesh read_submesh(std::istream& input, const std::filesystem::path& file,
                             const ModelSource& source, TargetId& id,
-                            const std::string& registered_model = {}) {
+                            const std::string& registered_model = {}, author::Charge* owner = nullptr,
+                            uint64_t* fingerprint = nullptr) {
+    author::Charge local_owner;
+    auto& payload = owner ? *owner : local_owner;
+    author::Charge scratch;
+    // Bounded line/token streams, regex path temporaries and a single seen bitmap.
+    scratch.add(16*author::limits.line + 8192 + 4096 +
+                author::multiply(file.native().size()+1, 32), "parser workspace");
+    // Submesh, slot and two digest strings. File/registry storage has a separate lifetime.
+    payload.add(sizeof(Submesh) + 384, "target metadata");
+    ShapeInput reader{input};
     std::string line;
-    std::getline(input, line);
+    reader.line(line);
     std::istringstream row(line);
-    const std::vector<std::string> h{std::istream_iterator<std::string>{row}, {}};
+    row.exceptions(std::ios::badbit);
+    std::vector<std::string> h;
+    std::string token;
+    while (h.size() <= 16 && row >> token) h.push_back(std::move(token));
     if (h.size() < 3 || h.front() != "MHWI_EQUIPMENT_V3") throw std::runtime_error("invalid shape header");
+    const auto ordinal = number(h[2]);
+    if (ordinal < UINT16_MAX) id.second = static_cast<unsigned>(ordinal);
     const auto directory = resource_directory(std::filesystem::absolute(file).parent_path(), source.native);
     const auto slot = directory_slot(directory);
     if (slot.empty()) throw std::runtime_error("invalid equipment directory: " + directory);
-    const auto candidates = registered_model.empty() ? model_candidates(source, directory)
+    const auto candidates = registered_model.empty() ? model_candidates(source, directory, scratch)
                                                       : std::set<std::string>{registered_model};
     std::string model;
     if (candidates.size() == 1) model = *candidates.begin();
     else if (candidates.empty()) model = directory + "/";
     const auto fields = h.begin() + 1;
-    const auto ordinal = number(fields[1]);
     if (ordinal < UINT16_MAX) id = {model, static_cast<unsigned>(ordinal)};
     if (h.size() != 16) throw std::runtime_error("invalid shape header");
     if (fields[0] != "0" || ordinal >= UINT16_MAX)
@@ -329,30 +404,79 @@ inline Submesh read_submesh(std::istream& input, const std::filesystem::path& fi
     const std::string where = model + " LOD0/" + std::to_string(ordinal);
     const auto declared = declared_geometry(fields);
     std::vector<TargetId> matches;
-    target.geometry = match_installed_model(source, candidates, declared, id, matches);
+    target.geometry = match_installed_model(source, candidates, declared, id, matches, scratch, !registered_model.empty());
     target.model = id.first;
+    payload.add(target.model.capacity()+1, "target model path");
     const auto keys = number(h.back());
     if (!keys) throw std::runtime_error("missing keys at " + where);
-    std::set<std::string> names;
+    author::checked(keys, author::limits.keys, "key count");
+    payload.add(author::multiply(static_cast<size_t>(keys), sizeof(ShapeKeyData)+sizeof(float)), "key arrays");
+    scratch.add(author::multiply(static_cast<size_t>(keys), 96), "key name index");
+    target.keys.reserve(static_cast<size_t>(keys));
+    std::set<std::string_view> names;
     for (uint64_t i = 0; i < keys; ++i) {
         std::string error = "invalid key " + std::to_string(i);
-        auto key = read_shape_record(input, declared.vertices, &error);
+        auto key = read_shape_record(reader, declared.vertices, &error, &payload);
         if (!key) throw std::runtime_error(where + ": " + error);
         if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, key->name.c_str(), -1, nullptr, 0))
             throw std::runtime_error(where + ": invalid UTF-8 key name");
-        if (!names.insert(key->name).second) throw std::runtime_error(where + ": duplicate key " + key->name);
         target.keys.push_back(std::move(*key));
+        const auto& name = target.keys.back().name;
+        if (!names.insert(name).second) throw std::runtime_error(where + ": duplicate key " + name);
     }
     std::string extra;
-    if (input >> extra || input.bad() || !input.eof()) throw std::runtime_error("unexpected trailing data");
-    if (matches.size() > 1) throw AmbiguousModels(std::move(matches));
+    while (reader.line(extra))
+        if (extra.find_first_not_of(" \t\r\v\f") != std::string::npos)
+            throw std::runtime_error("unexpected trailing data");
+    const auto declared_bytes = input.iword(shape_length_slot());
+    if (input.bad() || (declared_bytes && reader.bytes != static_cast<size_t>(declared_bytes-1)))
+        throw std::runtime_error("cannot read shape file");
+    if (matches.size() > 1) throw AmbiguousModels(std::move(matches), scratch);
+    if (fingerprint) *fingerprint = reader.fingerprint;
     return target;
 }
 
 using Catalogue = std::map<TargetId, Submesh>;
 
+inline std::ifstream open_shape(const std::filesystem::path& file, unsigned* rejected_ordinal = nullptr) {
+    std::ifstream input(file, std::ios::binary | std::ios::ate);
+    if (input) {
+        const auto size = input.tellg();
+        if (size < 0) throw std::runtime_error("cannot size shape file");
+        if (rejected_ordinal && static_cast<uint64_t>(size) > author::limits.file) {
+            // Attribute an oversized file without consuming its body or allocating a token list.
+            char prefix[16385]{};
+            input.seekg(0).getline(prefix, sizeof(prefix));
+            std::string_view header(prefix);
+            auto token = [&]() {
+                const auto start = header.find_first_not_of(" \t\r\v\f");
+                if (start == header.npos) return std::string_view{};
+                header.remove_prefix(start);
+                auto word = header.substr(0,header.find_first_of(" \t\r\v\f"));
+                header.remove_prefix(word.size());
+                return word;
+            };
+            if (token() == "MHWI_EQUIPMENT_V3" && token() == "0") {
+                const auto word = token();
+                unsigned ordinal{};
+                if (!word.empty() && (!header.empty() || !input.fail())) {
+                    const auto end = word.data()+word.size();
+                    const auto parsed = std::from_chars(word.data(),end,ordinal);
+                    if (parsed.ec == std::errc{} && parsed.ptr == end && ordinal < UINT16_MAX)
+                        *rejected_ordinal = ordinal;
+                }
+            }
+        }
+        const auto bytes = author::checked(static_cast<uint64_t>(size), author::limits.file, "V3 bytes");
+        input.exceptions(std::ios::badbit);
+        input.iword(shape_length_slot()) = static_cast<long>(bytes+1);
+        input.seekg(0);
+    }
+    return input;
+}
+
 inline const Submesh& load(Catalogue& catalogue, const std::filesystem::path& file, const std::filesystem::path& root) {
-    std::ifstream input(file);
+    auto input = open_shape(file);
     if (!input) throw std::runtime_error("cannot open " + file.u8string());
     TargetId id;
     auto target = read_submesh(input, file, {root}, id);

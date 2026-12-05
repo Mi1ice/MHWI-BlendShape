@@ -28,10 +28,10 @@ try {
     Invoke-Checked $pythonExe @("$PSScriptRoot/install_v3_fixtures.py", $stock, $out)
 
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/utf-8','/O2','/MT')
-    foreach ($test in 'shape_file','equipment_abi','mesh_upload','equipment_api','chainmail_keys','equipment_shape_file','equipment_draws') {
+    foreach ($test in 'shape_file','equipment_abi','mesh_upload','equipment_api','chainmail_keys','equipment_shape_file','equipment_draws','draw_allocation','author_capacity') {
         $libs = @('bcrypt.lib')
         if ($test -eq 'mesh_upload') { $libs += 'd3d12.lib' }
-        if ($test -eq 'equipment_draws') { $libs += 'd3d12.lib','dxgi.lib','d3dcompiler.lib' }
+        if ($test -in 'equipment_draws','draw_allocation') { $libs += 'd3d12.lib','dxgi.lib','d3dcompiler.lib' }
         Invoke-Checked cl.exe ($flags + @("$PSScriptRoot/$test.cpp","/Fe:$test.exe",'/link') + $libs)
     }
     Invoke-Checked cl.exe ($flags + @("$mod/tools/index_packed_equipment.cpp",'/Fe:index_packed_equipment.exe','/link','bcrypt.lib'))
@@ -58,6 +58,17 @@ try {
     Set-Content "$legacy/broken.mhwishape" 'broken'
     Invoke-Checked ./installed_files.exe @('loaded')
     Invoke-Checked ./equipment_abi.exe @("$runtimeDir/MHWI-BlendShape.dll")
+    # Include a valid first record and a truncated model header in a real resource module.
+    $sample = @(Get-Content -LiteralPath $packed -TotalCount 2)
+    $sample[0] = $sample[0] -replace ' [0-9]+$', ' 1'
+    Set-Content -LiteralPath partial-index.txt -Encoding ascii -Value ($sample + 'truncated-header')
+    Set-Content -LiteralPath partial-index.rc -Encoding ascii -Value '105 RCDATA "partial-index.txt"'
+    Invoke-Checked rc.exe @('/nologo','/fo','partial-index.res','partial-index.rc')
+    Invoke-Checked link.exe @('/nologo','/dll','/noentry','/machine:x64','/out:partial-index.dll','partial-index.res')
+    Invoke-Checked ./author_capacity.exe @('--unusable-index',"$out/partial-index.dll")
+    foreach ($logMode in 'off','on') {
+        Invoke-Checked ./author_capacity.exe @($packed,"$fixtures/v3/f-body.mhwishape","$out/capacity-$logMode",$stock,$logMode)
+    }
     Invoke-Checked ./shape_file.exe
     foreach ($folder in 'new','ten') {
         $shapes = @(Get-ChildItem -LiteralPath "$out/$folder" -Recurse -Filter '*.mhwishape' | Sort-Object Name | ForEach-Object FullName)
@@ -75,6 +86,7 @@ try {
     Invoke-Checked ./equipment_draws.exe @("$out/new","$out/ten")
     if ($Hardware) { Invoke-Checked ./equipment_draws.exe @("$out/new","$out/ten",'--hardware') }
     Invoke-Checked ./equipment_draws.exe @('--body',"$out/chainmail",$chain)
+    Invoke-Checked ./draw_allocation.exe @("$out/chainmail",$chain,"$out/new","$out/new/pl/m_equip/pl001_0000/arm/mod/m_arm-1.mhwishape")
     if ($ShaderFixtures) {
         Invoke-Checked cl.exe ($flags + @("$PSScriptRoot/equipment_pipeline.cpp",'/Fe:equipment_pipeline.exe','/link','bcrypt.lib','d3dcompiler.lib'))
         Invoke-Checked ./equipment_pipeline.exe @($ShaderFixtures)

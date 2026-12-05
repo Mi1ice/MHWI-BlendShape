@@ -11,6 +11,7 @@
 #include "../include/equipment_api.h"
 #include "../src/equipment_preview.h"
 #include "../src/mesh_upload.h"
+#include "../src/observer_log.h"
 
 namespace {
 std::atomic<bool> equipment_reader_ready{true}, runtime_ready{true};
@@ -19,7 +20,6 @@ std::mutex state_mutex;
 mhwi::equipment::EquippedSlotCatalogue catalogue;
 struct Pair { unsigned part; };
 std::map<unsigned, std::weak_ptr<Pair>> pending;
-template<class... Args> void log(const char*, Args...) {}
 }
 #include "../src/equipment_files.inc"
 #include "load_fixture_file.h"

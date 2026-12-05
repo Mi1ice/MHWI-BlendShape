@@ -11,7 +11,7 @@ inline const char* reloadMessage(int result) {
     case MHWI_PREVIEW_RETAINED_UNREADABLE: return "无法读取文件，仍在预览上次成功加载的版本。";
     case MHWI_PREVIEW_RETAINED_INVALID: return "文件格式无效，仍在预览上次成功加载的版本。";
     case MHWI_PREVIEW_RETAINED_BASE_MISMATCH: return "基础网格不匹配，仍在预览上次成功加载的版本。";
-    case MHWI_PREVIEW_RETAINED_TOO_LARGE: return "数据超过容量，仍在预览上次成功加载的版本。";
+    case MHWI_PREVIEW_RETAINED_TOO_LARGE: return "本次加载的容量或内存不足，仍在预览上次成功加载的版本。";
     default: return "重载被拒绝，请重新选择当前装备和子网格。";
     }
 }

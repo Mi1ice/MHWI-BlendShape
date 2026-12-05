@@ -1,26 +1,45 @@
 // Installed equipment catalogue, published before mesh resources are observed.
 namespace {
 using mhwi::equipment::EquipmentFileError;
-std::vector<EquipmentFileError> file_errors; // Published once, before equipment_reader_ready.
+mhwi::equipment::FileErrors file_errors; // Published once, before equipment_reader_ready.
 
-void register_equipment_file(const std::filesystem::path& file, mhwi::equipment::Submesh target,
-                             mhwi::equipment::TargetId id) {
-    using namespace mhwi::equipment;
-    const auto key_count = target.keys.size();
-    Preview preview{file, std::move(target), std::vector<float>(key_count), mhwi::draw_geometry.size()};
-    mhwi::draw_geometry.push_back(preview.data.geometry);
-    installed_equipment.previews.emplace(std::move(id), std::move(preview));
+void register_equipment_file(const std::filesystem::path& file, mhwi::equipment::Submesh& target,
+                             const mhwi::equipment::TargetId& id, mhwi::author::Charge& charge,
+                             mhwi::author::Charge& registration) {
+    registration.publish();
+    charge.publish();
+    auto [it, inserted] = installed_equipment.previews.try_emplace(id);
+    if (!inserted) throw std::runtime_error("duplicate registration");
+    auto& preview = it->second;
+    try {
+        preview.file = file;
+        preview.label = file.u8string();
+        preview.weights.resize(target.keys.size());
+        preview.record_draw = mhwi::draw_geometry.size();
+        mhwi::author::checkpoint("register geometry");
+        mhwi::draw_geometry.push_back(target.geometry);
+    } catch (...) {
+        installed_equipment.previews.erase(it);
+        throw;
+    }
+    static_assert(std::is_nothrow_move_assignable_v<mhwi::equipment::Submesh>);
+    preview.data = std::move(target);
+    preview.registration.swap(registration);
+    preview.charge.swap(charge);
 }
 
 void discover_installed_equipment() {
     mhwi::equipment::EquipmentInstallation installation;
-    installation.discover({installed_equipment.native, &installed_equipment.packed, &installed_equipment.extracted});
-    for (auto& error : installation.errors) {
-        log("equipment load failed file=%s reason=%s\n", error.path.c_str(), error.reason.c_str());
-        file_errors.push_back(std::move(error));
-    }
-    for (auto& [id, shape] : installation.shapes) {
-        register_equipment_file(shape.file, std::move(shape.data), id);
-    }
+    auto undo = [](const mhwi::equipment::TargetId& id) {
+        // Only this directory appended records since its first commit.
+        mhwi::draw_geometry.pop_back();
+        installed_equipment.previews.erase(id);
+    };
+    installation.discover({installed_equipment.native, &installed_equipment.packed, &installed_equipment.extracted},
+                          register_equipment_file, undo);
+    for (const auto& error : installation.errors)
+        log_author(error.stage ? error.stage : "validation", error.path.c_str(), error.reason.c_str(),
+                   error.requested, error.available);
+    file_errors.swap(installation.errors);
 }
 }

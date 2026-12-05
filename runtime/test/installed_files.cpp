@@ -10,7 +10,8 @@ int wmain(int argc, wchar_t** argv) {
     auto module = LoadLibraryExW(dll.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES);
     assert(module);
     SetEnvironmentVariableW(L"MHWI_PACKED_MODEL_ROOT", nullptr);
-    load_equipment_files(module);
+    equipment_reader_ready.store(false);
+    assert(load_equipment_files(module) && equipment_reader_ready.load());
     init_player();
     equip(0x500000, "pl/f_equip/pl014_0000/arm/mod/f_arm014_0000.mod3", {1}, MHWI_ARMS);
     for (int i = 0; i < 2; ++i) {

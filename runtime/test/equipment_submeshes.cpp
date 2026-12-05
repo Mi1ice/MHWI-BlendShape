@@ -65,7 +65,7 @@ void check_status(uint64_t selection, unsigned mesh, unsigned expected) {
 }
 
 extern "C" __declspec(dllexport) void wear_v3_fixture() {
-    load_equipment_files(GetModuleHandleW(L"equipment-host.dll"));
+    assert(load_equipment_files(GetModuleHandleW(L"equipment-host.dll")));
     init_player();
     wear(installed_equipment.native, "PL\\M_EQUIP\\pl001_0000\\arm\\mod\\M_arm001_0000.MOD3", MHWI_ARMS);
 }
@@ -230,7 +230,7 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     mhwi::draw_geometry.clear();
     std::ofstream(copy,std::ios::binary).write(reinterpret_cast<const char*>(raw.data()),raw.size());
     discover_installed_equipment();
-    assert(file_errors.size() == 1 && fs::u8path(file_errors[0].path) == file);
+    assert(file_errors.size() == 1 && fs::u8path(file_errors.front().path) == file);
     writer = current(MHWI_ARMS).generation;
     check_status(writer,1,MHWI_DATA_BASE_MISMATCH);
     check_status(writer,0,MHWI_DATA_LOADED);
