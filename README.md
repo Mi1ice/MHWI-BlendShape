@@ -30,4 +30,10 @@
 
 运行时 DLL 输出到 `build/equipment/MHWI-BlendShape.dll`。[面板构建说明](panel/README.md#构建和回归) · [离线回归脚本](runtime/test/run-offline.ps1)
 
-其他 MOD 可以枚举当前装备的形态键、读写权重，或一次提交多个键的权重。[公开 API](runtime/include/equipment_api.h) · [C++ 调用示例](examples/equipment_client.cpp)
+### 批量权重与画面生效
+
+其他 MOD 可以枚举当前装备的形态键，独立调节单个子网格的多个键，连续改变权重或归零。调用 `MHWI_SetEquipmentKeys` 可以一次写入多个目标。运行时整组接受或拒绝这次请求。返回 `MHWI_GROUP_ACCEPTED` 后，可以立即用 `MHWI_GetEquipmentKeyWeight` 读到请求值。运行时在帧边界统一采样权重，实际画面还取决于每个目标提交绘制时的条件。[公开 API](runtime/include/equipment_api.h) · [C++ 调用示例](examples/equipment_client.cpp)
+
+**首个作者测试版支持已验证的正常拆批绘制，但不保证异常情况下所有目标在同一可见帧生效。** 例如，联动调节胸甲和腕甲时，胸甲可能已经按新权重绘制，后提交的腕甲若缺少深度与颜色配对，或录制后的顶点缓冲被重新上传，就可能在这一帧绘出基础几何。
+
+在上述两种离线用例中，条件恢复后的首个完整帧，两件装备都按请求权重绘制，无需重新写入。其他故障的恢复行为，以及游戏中的发生频率、可见差异持续时间和实际作者影响，仍待确认。
