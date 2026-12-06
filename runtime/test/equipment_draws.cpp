@@ -19,6 +19,7 @@ ComPtr<Queue> queue;
 ComPtr<ID3D12RootSignature> signature;
 ComPtr<Pipeline> pso;
 std::array<unsigned char, 256 * 8> owners{};
+bool use_installed_hooks = false;
 
 ComPtr<ID3D12Resource> buffer(size_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES initial) {
     ComPtr<ID3D12Resource> result;
@@ -31,19 +32,20 @@ struct Commands {
     Commands() {
         assert(SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
         assert(SUCCEEDED(device->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocator.Get(),nullptr,IID_PPV_ARGS(&list))));
-        reset_state(list.Get(), nullptr);
+        if (!use_installed_hooks) reset_state(list.Get(), nullptr);
         lists[list.Get()].last_queue = queue.Get();
     }
     void execute() {
         assert(SUCCEEDED(list->Close()));
         ID3D12CommandList* batch[]{list.Get()};
-        submit(queue.Get(), 1, batch);
+        if (use_installed_hooks) queue->ExecuteCommandLists(1, batch);
+        else submit(queue.Get(), 1, batch);
         ComPtr<ID3D12Fence> done;
         assert(SUCCEEDED(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&done))));
         assert(SUCCEEDED(queue->Signal(done.Get(),1)) && SUCCEEDED(done->SetEventOnCompletion(1,nullptr)));
         assert(done->GetCompletedValue()==1);
     }
-    ~Commands() { lists.erase(list.Get()); }
+    ~Commands() { if (!use_installed_hooks) lists.erase(list.Get()); }
 };
 struct Stream {
     ComPtr<ID3D12Resource> resource;
@@ -61,7 +63,8 @@ struct Stream {
         std::memcpy(mapped,bytes,size);
         src->Unmap(0,nullptr);
         Commands commands;
-        copy_buffer(commands.list.Get(),resource.Get(),0,src.Get(),0,size);
+        if (use_installed_hooks) commands.list->CopyBufferRegion(resource.Get(),0,src.Get(),0,size);
+        else copy_buffer(commands.list.Get(),resource.Get(),0,src.Get(),0,size);
         commands.execute();
     }
 };
@@ -92,8 +95,10 @@ void setup_device(bool hardware) {
     assert(initialize_weights(device.Get()));
     D3D12_COMMAND_QUEUE_DESC q{};
     assert(SUCCEEDED(device->CreateCommandQueue(&q,IID_PPV_ARGS(&queue))));
-    can_submit_weights = true;
-    runtime_ready.store(true);
+    if (!use_installed_hooks) {
+        can_submit_weights = true;
+        runtime_ready.store(true);
+    }
     model_constants_bytes=owners.data();
     model_constants_base=0x10000;
     model_constants_size=owners.size();
@@ -216,13 +221,19 @@ Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,st
                                    mhwi::ShaderFamily::equipment_vertices,known_layout,depth5 ? 5u : 21u};
     if (!bind_shader) {
         assert(SUCCEEDED(pso->SetPrivateData(pipeline_tag,sizeof(meta),&meta)));
-        set_pipeline(list,pso.Get());
+        if (use_installed_hooks) list->SetPipelineState(pso.Get());
+        else set_pipeline(list,pso.Get());
     }
     const auto offset=g.vertex_data_offset_bytes-UINT64(g.index_base)*g.stride;
     D3D12_VERTEX_BUFFER_VIEW vb{m.vb.proof->address+offset,static_cast<UINT>(g.vb_bytes-offset),g.stride};
     D3D12_INDEX_BUFFER_VIEW ib{m.ib.proof->address,static_cast<UINT>(g.ib_bytes),DXGI_FORMAT_R16_UINT};
-    set_vertices(list,0,1,&vb);
-    set_index(list,&ib);
+    if (use_installed_hooks) {
+        list->IASetVertexBuffers(0,1,&vb);
+        list->IASetIndexBuffer(&ib);
+    } else {
+        set_vertices(list,0,1,&vb);
+        set_index(list,&ib);
+    }
     auto& state=lists[list];
     // The captured wrist uses depth slot 5. Color can arrive with a fresh
     // direct CBV write after indirect commands discarded the binding history.
@@ -235,7 +246,8 @@ Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,st
         state.parameter5=state.parameter21;
     }
     const auto before=state.candidates.size();
-    draw(list,g.indices,1,g.first_index,0,0);
+    if (use_installed_hooks) list->DrawIndexedInstanced(g.indices,1,g.first_index,0,0);
+    else draw(list,g.indices,1,g.first_index,0,0);
     barrier.Transition.StateBefore=D3D12_RESOURCE_STATE_STREAM_OUT;
     barrier.Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
     list->ResourceBarrier(1,&barrier);
@@ -277,7 +289,7 @@ void batch(const std::vector<Target>& targets,const std::vector<std::vector<floa
 #include "equipment_shader_draws.inc"
 #include "equipment_forward_draws.inc"
 
-#ifndef MHWI_DRAW_ALLOCATION_TEST
+#if !defined(MHWI_DRAW_ALLOCATION_TEST) && !defined(MHWI_HOOK_READINESS_TEST)
 int main(int argc,char** argv) {
     using namespace fixture;
     if (argc==6 && std::string_view(argv[1])=="--forward-draws") {

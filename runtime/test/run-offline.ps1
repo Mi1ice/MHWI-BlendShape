@@ -28,10 +28,10 @@ try {
     Invoke-Checked $pythonExe @("$PSScriptRoot/install_v3_fixtures.py", $stock, $out)
 
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/utf-8','/O2','/MT')
-    foreach ($test in 'shape_file','equipment_abi','mesh_upload','equipment_api','chainmail_keys','equipment_shape_file','equipment_draws','draw_allocation','author_capacity') {
+    foreach ($test in 'shape_file','equipment_abi','mesh_upload','equipment_api','chainmail_keys','equipment_shape_file','equipment_draws','draw_allocation','hook_readiness','author_capacity') {
         $libs = @('bcrypt.lib')
         if ($test -eq 'mesh_upload') { $libs += 'd3d12.lib' }
-        if ($test -in 'equipment_draws','draw_allocation') { $libs += 'd3d12.lib','dxgi.lib','d3dcompiler.lib' }
+        if ($test -in 'equipment_draws','draw_allocation','hook_readiness') { $libs += 'd3d12.lib','dxgi.lib','d3dcompiler.lib' }
         Invoke-Checked cl.exe ($flags + @("$PSScriptRoot/$test.cpp","/Fe:$test.exe",'/link') + $libs)
     }
     Invoke-Checked cl.exe ($flags + @("$mod/tools/index_packed_equipment.cpp",'/Fe:index_packed_equipment.exe','/link','bcrypt.lib'))
@@ -86,6 +86,9 @@ try {
     Invoke-Checked ./equipment_draws.exe @("$out/new","$out/ten")
     if ($Hardware) { Invoke-Checked ./equipment_draws.exe @("$out/new","$out/ten",'--hardware') }
     Invoke-Checked ./equipment_draws.exe @('--body',"$out/chainmail",$chain)
+    foreach ($mode in 'success','copy','bind','draw','publication','late','prerequisite') {
+        Invoke-Checked ./hook_readiness.exe @($mode,"$out/chainmail",$chain)
+    }
     Invoke-Checked ./draw_allocation.exe @("$out/chainmail",$chain,"$out/new","$out/new/pl/m_equip/pl001_0000/arm/mod/m_arm-1.mhwishape")
     if ($ShaderFixtures) {
         Invoke-Checked cl.exe ($flags + @("$PSScriptRoot/equipment_pipeline.cpp",'/Fe:equipment_pipeline.exe','/link','bcrypt.lib','d3dcompiler.lib'))

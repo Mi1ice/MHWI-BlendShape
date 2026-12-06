@@ -52,13 +52,15 @@ struct Method {
 
     static void** table(Object* object) { return *reinterpret_cast<void***>(object); }
 
-    static bool install(Object* object, Function hook) {
+    static bool install(Object* object, Function hook) try {
         std::lock_guard lock(hooks_mutex);
         auto* slots = table(object);
         auto entry = originals.try_emplace(slots, reinterpret_cast<Function>(slots[Index]));
         if (!entry.second) return true;
         if (replace(&slots[Index], reinterpret_cast<void*>(hook))) return true;
         originals.erase(entry.first);
+        return false;
+    } catch (const std::bad_alloc&) {
         return false;
     }
 
@@ -1039,34 +1041,112 @@ HRESULT STDMETHODCALLTYPE create_root(ID3D12Device* device, UINT node, const voi
     return status;
 }
 
+// Both flags are protected by state_mutex. A late failure can race startup publication.
+bool required_hook_failed = false;
+bool hook_startup_finished = false;
+
+bool required_hook(bool installed, const char* object, const char* method) {
+    if (!installed) {
+        std::lock_guard lock(state_mutex);
+        if (!required_hook_failed) {
+            required_hook_failed = true;
+            can_submit_weights = false;
+            runtime_ready.store(false);
+            log("fallback reason=required_hook stage=%s object=%s method=%s\n",
+                hook_startup_finished ? "runtime" : "startup", object, method);
+        }
+    }
+    return installed;
+}
+
+bool finish_hook_startup(bool prerequisites) {
+    std::lock_guard lock(state_mutex);
+    hook_startup_finished = true;
+    can_submit_weights = prerequisites && !required_hook_failed;
+    runtime_ready.store(can_submit_weights);
+    return can_submit_weights;
+}
+
+const char* list_type_name(D3D12_COMMAND_LIST_TYPE type) {
+    if (type == D3D12_COMMAND_LIST_TYPE_DIRECT) return "DIRECT";
+    return type == D3D12_COMMAND_LIST_TYPE_COPY ? "COPY" : "COMPUTE";
+}
+
+void observe_created_list(List* list, D3D12_COMMAND_LIST_TYPE type, Pipeline* pipeline, bool same_interface) {
+    const char* object = list_type_name(type);
+    if (!required_hook(Release::install(list, release_list), object, "Release")) return;
+    try {
+        reset_state(list, pipeline);
+    } catch (const std::bad_alloc&) {
+        required_hook(false, object, "recording state");
+        return;
+    }
+    if (!required_hook(Reset::install(list, reset), object, "Reset") ||
+        !required_hook(CopyBuffer::install(list, copy_buffer), object, "CopyBufferRegion") ||
+        !required_hook(CopyResource::install(list, copy_resource), object, "CopyResource") ||
+        type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+    const bool installed =
+        required_hook(SetVertices::install(list, set_vertices), object, "IASetVertexBuffers") &&
+        required_hook(Clear::install(list, clear), object, "ClearState") &&
+        required_hook(SetPipeline::install(list, set_pipeline), object, "SetPipelineState") &&
+        required_hook(SetRoot::install(list, set_root), object, "SetGraphicsRootSignature") &&
+        required_hook(SetCbv::install(list, set_cbv), object, "SetGraphicsRootConstantBufferView") &&
+        required_hook(SetIndex::install(list, set_index), object, "IASetIndexBuffer") &&
+        required_hook(SetTargets::install(list, set_targets), object, "OMSetRenderTargets") &&
+        required_hook(SetPredicate::install(list, set_predicate), object, "SetPredication") &&
+        required_hook(Bundle::install(list, execute_bundle), object, "ExecuteBundle") &&
+        required_hook(Indirect::install(list, execute_indirect), object, "ExecuteIndirect") &&
+        required_hook(Draw::install(list, draw), object, "DrawIndexedInstanced");
+    log("direct list=%p hooks=%d same_interface=%d\n", static_cast<void*>(list), installed, same_interface);
+}
+
 HRESULT STDMETHODCALLTYPE create_list(ID3D12Device* device, UINT node, D3D12_COMMAND_LIST_TYPE type,
                                       ID3D12CommandAllocator* allocator, Pipeline* pipeline,
                                       REFIID iid, void** result) {
     const auto status = CreateList::original(device)(device, node, type, allocator, pipeline, iid, result);
-    if (SUCCEEDED(status) && result && *result && (type == D3D12_COMMAND_LIST_TYPE_DIRECT
-        || type == D3D12_COMMAND_LIST_TYPE_COPY || type == D3D12_COMMAND_LIST_TYPE_COMPUTE
-    )) {
-        List* list = nullptr;
-        if (SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&list)))) {
-            reset_state(list, pipeline);
-            const bool mesh_hooks = Release::install(list, release_list) && Reset::install(list, reset) &&
-                CopyBuffer::install(list, copy_buffer) && CopyResource::install(list, copy_resource);
-            if (type != D3D12_COMMAND_LIST_TYPE_DIRECT || !mesh_hooks || !SetVertices::install(list, set_vertices)) {
-                list->Release();
-                return status;
-            }
-            const bool installed = Release::install(list, release_list) && Reset::install(list, reset) && Clear::install(list, clear) &&
-                SetPipeline::install(list, set_pipeline) && SetRoot::install(list, set_root) &&
-                SetCbv::install(list, set_cbv) && SetIndex::install(list, set_index) &&
-                SetTargets::install(list, set_targets) && SetPredicate::install(list, set_predicate) &&
-                Bundle::install(list, execute_bundle) &&
-                Indirect::install(list, execute_indirect) && Draw::install(list, draw);
-            log("direct list=%p hooks=%d same_interface=%d\n", static_cast<void*>(list),
-                installed, static_cast<void*>(list) == *result);
-            list->Release();
-        }
+    if (SUCCEEDED(status) && result && *result && (type == D3D12_COMMAND_LIST_TYPE_DIRECT ||
+        type == D3D12_COMMAND_LIST_TYPE_COPY || type == D3D12_COMMAND_LIST_TYPE_COMPUTE)) {
+        ComPtr<List> list;
+        if (required_hook(SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&list))),
+                          list_type_name(type), "QueryInterface"))
+            observe_created_list(list.Get(), type, pipeline, static_cast<void*>(list.Get()) == *result);
     }
     return status;
+}
+
+bool probe_list(ID3D12Device* device, D3D12_COMMAND_LIST_TYPE type) {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<List> list;
+    if (FAILED(device->CreateCommandAllocator(type, IID_PPV_ARGS(&allocator))) ||
+        FAILED(device->CreateCommandList(0, type, allocator.Get(), nullptr, IID_PPV_ARGS(&list))) ||
+        !list || FAILED(list->Close())) return false;
+    // Verify that the creation callback saw the probe and no required install failed.
+    std::lock_guard lock(state_mutex);
+    return lists.count(list.Get()) != 0 && !required_hook_failed;
+}
+
+bool probe_command_lists(ID3D12Device* device) {
+    if (!required_hook(CreateList::install(device, create_list), "device", "CreateCommandList")) return false;
+    const bool copy = probe_list(device, D3D12_COMMAND_LIST_TYPE_COPY);
+    const bool direct = probe_list(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
+    log("startup copy_list_ready=%d direct_list_ready=%d\n", copy, direct);
+    return copy && direct;
+}
+
+bool hook_submission_queues(ID3D12Device* device, Queue* swapchain_queue, bool present_hook) {
+    ComPtr<Queue> control_queue;
+    D3D12_COMMAND_QUEUE_DESC desc{};
+    const bool submit_hook = present_hook &&
+        SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&control_queue))) &&
+        required_hook(Submit::install(control_queue.Get(), submit), "DIRECT queue", "ExecuteCommandLists") &&
+        (!swapchain_queue || required_hook(Submit::install(swapchain_queue, submit), "swapchain queue", "ExecuteCommandLists"));
+    ComPtr<Queue> copy_queue;
+    D3D12_COMMAND_QUEUE_DESC copy_desc{};
+    copy_desc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
+    const bool copy_hook = SUCCEEDED(device->CreateCommandQueue(&copy_desc, IID_PPV_ARGS(&copy_queue))) &&
+        required_hook(Submit::install(copy_queue.Get(), submit), "COPY queue", "ExecuteCommandLists");
+    log("frame present_hook=%d submit_hook=%d copy_hook=%d\n", present_hook, submit_hook, copy_hook);
+    return submit_hook && copy_hook;
 }
 
 template<class T>
@@ -1233,61 +1313,24 @@ DWORD WINAPI observe_existing_device(void*) try {
         tag_startup_root(executable, wrapper, device.Get());
         startup_depth_identity = startup_depth_root_identity(device.Get());
         // The game can create its body depth and color pipelines while shape files are loading.
-        const bool pipelines = CreatePipeline::install(device.Get(), create_pipeline);
+        const bool pipelines = required_hook(CreatePipeline::install(device.Get(), create_pipeline), "device", "CreateGraphicsPipelineState");
         if (!load_equipment_files(plugin)) return 5;
-        const bool mesh_resources_hooked = CreateCommitted::install(device.Get(), create_committed);
+        const bool mesh_resources_hooked = required_hook(CreateCommitted::install(device.Get(), create_committed), "device", "CreateCommittedResource");
         const bool weight_buffer = !installed_equipment.previews.empty() && startup_root && initialize_weights(device.Get());
-        const bool roots = CreateRoot::install(device.Get(), create_root);
-        const bool installed = CreateList::install(device.Get(), create_list);
-        // Native COPY lists use a different method table from DIRECT lists.
-        // Exercise the existing creation callback before the game's mesh uploads.
-        bool copy_list_ready = false;
-        {
-            ComPtr<ID3D12CommandAllocator> copy_allocator;
-            ComPtr<List> copy_list;
-            if (installed && SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY,
-                                                                       IID_PPV_ARGS(&copy_allocator))) &&
-                SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, copy_allocator.Get(),
-                                                     nullptr, IID_PPV_ARGS(&copy_list)))) {
-                copy_list_ready = SUCCEEDED(copy_list->Close());
-            }
-        }
-        log("startup copy_list_ready=%d\n", copy_list_ready);
-        ComPtr<ID3D12CommandAllocator> allocator;
-        ComPtr<List> list;
-        if (installed && SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,
-                                                                  IID_PPV_ARGS(&allocator)))) {
-            status = device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(),
-                                               nullptr, IID_PPV_ARGS(&list));
-            if (list) list->Close();
-        }
-        log("metadata pipeline_hook=%d root_hook=%d control_list=%d weights_ready=%d\n",
-            pipelines, roots, list != nullptr, weight_buffer);
+        const bool roots = required_hook(CreateRoot::install(device.Get(), create_root), "device", "CreateRootSignature");
+        const bool lists_ready = probe_command_lists(device.Get());
+        log("metadata pipeline_hook=%d root_hook=%d lists_ready=%d weights_ready=%d\n",
+            pipelines, roots, lists_ready, weight_buffer);
         {
             std::lock_guard lock(state_mutex);
             observed_chain = chain;
         }
-        const bool present_hook = Present::install(chain, present);
-        ComPtr<Queue> control_queue;
-        D3D12_COMMAND_QUEUE_DESC desc{};
-        const bool submit_hook = present_hook &&
-            SUCCEEDED(device->CreateCommandQueue(&desc, IID_PPV_ARGS(&control_queue))) &&
-            Submit::install(control_queue.Get(), submit) &&
-            (!swapchain_queue || Submit::install(swapchain_queue.Get(), submit));
-        ComPtr<Queue> copy_queue;
-        D3D12_COMMAND_QUEUE_DESC copy_desc{};
-        copy_desc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
-        const bool copy_hook = SUCCEEDED(device->CreateCommandQueue(&copy_desc, IID_PPV_ARGS(&copy_queue))) &&
-            Submit::install(copy_queue.Get(), submit);
-        {
-            std::lock_guard lock(state_mutex);
-            can_submit_weights = submit_hook && weight_buffer && pipelines && roots && list
-                && copy_hook && mesh_resources_hooked
-                && copy_list_ready;
-            runtime_ready.store(can_submit_weights);
-        }
-        log("frame present_hook=%d submit_hook=%d\n", present_hook, submit_hook);
-        return list ? 0 : 3;
+        const bool present_hook = required_hook(Present::install(chain, present), "swapchain", "Present");
+        const bool queues_ready = hook_submission_queues(device.Get(), swapchain_queue.Get(), present_hook);
+        const bool ready = finish_hook_startup(lists_ready && queues_ready && weight_buffer && pipelines &&
+                                              roots && mesh_resources_hooked);
+        log("startup runtime_ready=%d\n", ready);
+        return ready ? 0 : 3;
     }
     if (waiting_for_constants) {
         log("mapped CBModel ring unavailable after startup timeout\n");
