@@ -35,12 +35,13 @@ struct InstalledEquipment {
         try {
             input = open_shape(file);
             if (!input) return MHWI_PREVIEW_RETAINED_UNREADABLE;
-            target = read_submesh(input, file, {native, &packed, &extracted}, attributed, registered_model, payload);
+            auto index = read_directory_index(input);
+            const ModelSource source{native, &packed, &extracted};
+            const auto model = shape_model(file, source);
+            if (!registered_model.empty() && registered_model != model) return MHWI_PREVIEW_RETAINED_BASE_MISMATCH;
+            attributed.first = model;
+            target = read_block(input, index.target(attributed.second), source, model, payload);
             return MHWI_PREVIEW_LOADED;
-        } catch (const RegisteredModelFailure& e) {
-            author::checkpoint("reload diagnostic");
-            mhwi::copy_utf8_prefix(reason,e.what());
-            return e.mismatch ? MHWI_PREVIEW_RETAINED_BASE_MISMATCH : MHWI_PREVIEW_RETAINED_UNREADABLE;
         } catch (const std::filesystem::filesystem_error& e) {
             mhwi::copy_utf8_prefix(reason,e.what());
             return MHWI_PREVIEW_RETAINED_UNREADABLE;

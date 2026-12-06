@@ -5,6 +5,7 @@ import shutil
 import struct
 import subprocess
 import sys
+from v4_fixtures import container, split_blocks
 
 
 def stock_shape(index, model):
@@ -14,7 +15,7 @@ def stock_shape(index, model):
         records = [next(lines).split() for _ in range(int(count))]
         if path == model:
             lod, record, stride, vertices, indices, first, base, stream, before, _, vb, ib, pos, topo = records[0]
-            return (f'MHWI_EQUIPMENT_V3 0 {lod} {record} {stream} {before} {base} {first} '
+            return (f'0 {lod} {record} {stream} {before} {base} {first} '
                     f'{vertices} {indices} {vb} {ib} {stride} {pos} {topo} 1\n"lift" all 0 1 0\nend\n')
     raise AssertionError(model)
 
@@ -36,7 +37,7 @@ def main(out, checker, index, host, chunk):
     def shape_at(model):
         disk = native / model
         disk.parent.mkdir(parents=True, exist_ok=True)
-        return disk.with_name('custom.mhwishape')
+        return disk.with_suffix('.mhwishape')
 
     def check(model, status, errors=(), mesh=0):
         offline = subprocess.run([checker, native, '--mesh', model, str(mesh)], env=env,
@@ -60,7 +61,7 @@ def main(out, checker, index, host, chunk):
 
     models = [resource(sex, part) for sex in 'fm' for part in ('body', 'arm', 'wst', 'helm', 'leg')]
     for model in models:
-        shape_at(model).write_text(stock_shape(index, model), encoding='utf-8')
+        shape_at(model).write_bytes(container({0: stock_shape(index, model).encode()}))
     (native / 'unrelated.mhwishape').write_text('invalid', encoding='ascii')
     for model in models:
         check(model, 'loaded')
@@ -82,13 +83,13 @@ def main(out, checker, index, host, chunk):
     disk.write_bytes(b'unreadable geometry')
     check(arm, 'unreadable', [('unreadable', file)])
     disk.unlink()
-    file.write_bytes(stock.replace(b'"lift" all', b'"lift" broken'))
+    file.write_bytes(container({0: split_blocks(stock)[0].replace(b'"lift" all', b'"lift" broken')}))
     check(arm, 'invalid', [('invalid', file)])
-    header, payload = stock.split(b'\n', 1)
+    header, payload = split_blocks(stock)[0].split(b'\n', 1)
     for field in (3, 4, 5, 6, 7, 8, 9, 10, 11, 12):
         columns = header.split()
-        columns[field] = str(int(columns[field]) + 1).encode()
-        file.write_bytes(b' '.join(columns) + b'\n' + payload)
+        columns[field-1] = str(int(columns[field-1]) + 1).encode()
+        file.write_bytes(container({0:b' '.join(columns) + b'\n' + payload}))
         check(arm, 'base_mismatch', [('base_mismatch', file)])
     file.write_bytes(stock)
 
@@ -99,25 +100,21 @@ def main(out, checker, index, host, chunk):
         ordered = [(disk, raw if reverse else changed), (other, changed if reverse else raw)]
         for path, content in (reversed(ordered) if reverse else ordered):
             path.write_bytes(content)
-        check(arm if reverse else other_model, 'loaded')
-        check(other_model if reverse else arm, 'unconfigured')
+        errors = [] if reverse else [('base_mismatch',file)]
+        check(arm, 'loaded' if reverse else 'base_mismatch', errors)
+        check(other_model, 'unconfigured', errors)
         (other if reverse else disk).write_bytes(raw)
-        ambiguous = [('invalid', file), ('invalid', arm), ('invalid', other_model)]
-        check(arm, 'invalid', ambiguous)
-        check(other_model, 'invalid', ambiguous)
+        check(arm, 'loaded')
+        check(other_model, 'unconfigured')
         other.unlink()
         disk.unlink()
+    # A standalone V3 is diagnostic only; retain all healthy targets.
     twin = file.with_name('second.mhwishape')
-    for reverse in (False, True):
-        file.unlink()
-        ordered = (twin, file) if reverse else (file, twin)
-        for i, path in enumerate(ordered):
-            path.write_bytes(stock.replace(b'lift', f'key{i}'.encode()))
-        check(arm, 'invalid', [('invalid', twin), ('invalid', file), ('invalid', arm)])
-        selected = subprocess.run([checker, native, file], capture_output=True, encoding='utf-8', env=env)
-        assert selected.returncode == 1 and not selected.stdout and twin.name in selected.stderr, selected
-        twin.unlink()
-
+    twin.write_bytes(b'MHWI_EQUIPMENT_V3 ' + split_blocks(stock)[0])
+    check(arm, 'loaded', [('invalid',twin)])
+    selected = subprocess.run([checker,native,file],capture_output=True,encoding='utf-8',env=env)
+    assert selected.returncode == 1 and arm in selected.stdout and twin.name in selected.stderr and 'legacy V3' in selected.stderr
+    twin.unlink()
     backup = file.with_suffix('.txt')
     backup.write_bytes(stock)
     disk.write_bytes(raw)
@@ -135,8 +132,8 @@ def main(out, checker, index, host, chunk):
     original.write_bytes(raw)
     env['MHWI_PACKED_MODEL_ROOT'] = str(extracted)
     check(unknown, 'loaded')
-    print('PASS V3 pairing: ten original slots, replacement precedence, ordered geometry, '
-          'unique and conflicting claims in both orders, statuses, diagnostic paths and healthy weights')
+    print('PASS V4 pairing: ten original slots, replacement precedence, ordered geometry, '
+          'same-name model in both orders, legacy rejection, statuses, diagnostic paths and healthy weights')
 
 
 if __name__ == '__main__':

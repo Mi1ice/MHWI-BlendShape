@@ -191,7 +191,7 @@ int MHWI_ReloadEquipmentPreviewChecked(uint64_t handle, uint32_t mesh) try {
             workspace.add(observed->data.model.size()+1 + 128*1024, "reload workspace");
             registered = observed->data.model;
         }
-        TargetId id;
+        TargetId id{"", mesh};
         char reason[256]{};
         result = installed_equipment.read(observed->file, target, id, reason, registered, &candidate);
         if (result == MHWI_PREVIEW_LOADED) {

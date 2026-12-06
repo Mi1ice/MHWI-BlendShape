@@ -43,18 +43,23 @@ inline bool read_delta(std::istream& input, std::array<float, 3>& delta) {
     return !(input >> extra);
 }
 
-// Production opens V3 in binary mode. Count raw bytes and normalize CRLF here.
+// Production opens V4 in binary mode. Count raw bytes and normalize CRLF here.
 struct ShapeInput {
     std::istream& source;
     size_t bytes{}, dense{};
     uint64_t fingerprint = 14695981039346656037ull;
+    size_t boundary = SIZE_MAX, byte_limit = author::limits.file;
     bool line(std::string& value) {
         value.clear();
         auto* buffer = source.rdbuf();
         for (;;) {
+            if (bytes == boundary) return !value.empty();
             const auto ch = buffer->sbumpc();
-            if (ch == std::char_traits<char>::eof()) return !value.empty();
-            author::checked(++bytes, author::limits.file, "V3 bytes");
+            if (ch == std::char_traits<char>::eof()) {
+                if (boundary != SIZE_MAX) throw std::runtime_error("cannot read V4 block");
+                return !value.empty();
+            }
+            author::checked(++bytes, byte_limit, "shape bytes");
             fingerprint = (fingerprint ^ static_cast<unsigned char>(ch)) * 1099511628211ull;
             if (ch == '\n') {
                 if (!value.empty() && value.back() == '\r') value.pop_back();
@@ -62,7 +67,7 @@ struct ShapeInput {
             }
             if (value.size() >= author::limits.line &&
                 !(ch == '\r' && value.size() == author::limits.line && buffer->sgetc() == '\n'))
-                throw author::Limit("V3 line", value.size()+1, author::limits.line);
+                throw author::Limit("shape line", value.size()+1, author::limits.line);
             value.push_back(static_cast<char>(ch));
         }
     }

@@ -40,7 +40,11 @@ int wmain(int argc, wchar_t** argv) {
         if (error.requested) std::cerr << "requested=" << error.requested << " available=" << error.available << ' ';
         std::cerr << error.reason << '\n';
         for (const auto& [model, ordinal] : error.targets)
-            if (!model.empty()) std::cerr << "  " << model << " LOD0/" << ordinal << '\n';
+            if (!model.empty()) {
+                std::cerr << "  " << model;
+                if (ordinal != UINT_MAX) std::cerr << " LOD0/" << ordinal;
+                std::cerr << '\n';
+            }
         result = 1;
     }
     if (query) {

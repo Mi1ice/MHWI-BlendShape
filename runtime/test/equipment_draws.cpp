@@ -124,11 +124,25 @@ void setup_device(bool hardware) {
     desc.SampleDesc.Count=1;
     assert(SUCCEEDED(device->CreateGraphicsPipelineState(&desc,IID_PPV_ARGS(&pso))));
 }
-Target load_target(const fs::path& root, fs::path shape) {
+Target load_target(const fs::path& root, fs::path shape, unsigned requested = UINT_MAX) {
+    // Extended GPU cases identify a block by its independent per-ordinal reference.
+    if (shape.extension() == ".f32") {
+        const auto stem = shape.stem().string();
+        const auto marker = stem.rfind("-lod0-");
+        assert(marker != std::string::npos);
+        requested = static_cast<unsigned>(std::stoul(stem.substr(marker+6)));
+        shape = shape.parent_path() / (stem.substr(0,marker)+".mhwishape");
+    }
+    if (requested == UINT_MAX) {
+        auto input = open_shape(shape);
+        auto index = read_directory_index(input);
+        assert(index.blocks.size() == 1);
+        requested = index.blocks.front().ordinal;
+    }
     installed_equipment.native=root;
-    assert(load_fixture_file(shape));
+    assert(load_fixture_file(shape,requested));
     const auto entry=std::find_if(installed_equipment.previews.begin(),installed_equipment.previews.end(),
-        [&](const auto& item){ return item.second.file == shape; });
+        [&](const auto& item){ return item.second.file == shape && item.first.second == requested; });
     assert(entry != installed_equipment.previews.end());
     const auto& [path,ordinal]=entry->first;
     const auto& preview=entry->second;
@@ -152,7 +166,9 @@ Target load_target(const fs::path& root, fs::path shape) {
         std::memcpy(wear.snapshot.path.data(),path.c_str(),path.size()+1);
     }
     const auto& g=preview.data.geometry;
-    std::ifstream ref(shape.replace_extension(".f32"),std::ios::binary);
+    shape.replace_extension();
+    shape += "-lod0-" + std::to_string(ordinal) + ".f32";
+    std::ifstream ref(shape,std::ios::binary);
     std::vector<float> deltas(size_t(g.vertices)*3*preview.weights.size());
     assert(ref.read(reinterpret_cast<char*>(deltas.data()),deltas.size()*4));
     return {{part,ordinal},g,&model,std::move(deltas),preview.weights.size()};
@@ -315,7 +331,7 @@ int main(int argc,char** argv) {
     if (body_regression || reload_regression) assert(argc == 4);
     setup_device(std::string_view(argv[argc-1]) == "--hardware");
     if (body_regression || reload_regression) {
-        std::vector<Target> targets{load_target(argv[2], argv[3])};
+        std::vector<Target> targets{load_target(argv[2], argv[3], reload_regression ? 1 : 0)};
         auto& target = targets.front();
         assert(target.key_count == 2);
         auto& model = *target.model;
@@ -345,7 +361,7 @@ int main(int argc,char** argv) {
             assert(api.reload(arm.generation, 1) == MHWI_PREVIEW_RETAINED_BASE_MISMATCH);
             next_frame();
             batch(targets, {{.25f,0,.5f}}, 0, 1);
-            std::cout << "PASS V3 reload: depth/color stream output, lift delta.y .125 -> 4, "
+            std::cout << "PASS V4 reload: depth/color stream output, lift delta.y .125 -> 4, "
                          "retained .75 and reselected .5 after mismatch\n";
             return 0;
         }
@@ -365,8 +381,8 @@ int main(int argc,char** argv) {
     }
     const fs::path original=argv[1], ten=argv[2];
     std::vector<Target> targets;
-    for (auto name:{"m_arm-1","m_arm-0"}) targets.push_back(load_target(original,original/"pl/m_equip/pl001_0000/arm/mod"/(std::string(name)+".mhwishape")));
-    for (auto name:{"arm","helm","body","wst","leg"}) targets.push_back(load_target(ten,ten/"pl/m_equip/pl001_0000"/name/"mod"/("m-"+std::string(name)+".mhwishape")));
+    for (unsigned ordinal : {1u,0u}) targets.push_back(load_target(original,original/"pl/m_equip/pl001_0000/arm/mod/m_arm001_0000.mhwishape",ordinal));
+    for (auto name:{"arm","helm","body","wst","leg"}) targets.push_back(load_target(ten,ten/"pl/m_equip/pl001_0000"/name/"mod"/("m_"+std::string(name)+"001_0000.mhwishape")));
     for (auto& [path,m]:models) {
         m.vb.upload(m.raw.data()+m.vb_offset,field<uint64_t>(m.raw.data()+24));
         m.ib.upload(m.raw.data()+m.ib_offset,UINT64(field<uint32_t>(m.raw.data()+16))*2);
@@ -380,7 +396,7 @@ int main(int argc,char** argv) {
     assert(!target_queue && !predicates_ready);
     batch(targets,zero,0,2);
     assert(target_queue == queue && predicates_ready);
-    std::cout << "PASS graphics queue discovered from V3 records before the first weight write\n";
+    std::cout << "PASS graphics queue discovered from V4 records before the first weight write\n";
     write(targets,{fixed[0],fixed[1]});
     next_frame();
     assert(predicates_ready);

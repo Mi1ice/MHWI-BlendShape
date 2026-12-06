@@ -24,7 +24,7 @@ const std::string* replacement{};
 bool deny_diagnostic{};
 thread_local bool measure_geometry{};
 thread_local size_t geometry_bytes{}, geometry_peak{};
-unsigned reopens{};
+unsigned reopens{}, change_on_reopen=2;
 size_t retired_observations{}, retired_r{}, retired_t{};
 void observe_retired(size_t keys, size_t weights) noexcept {
     assert(keys==3 && weights==keys);
@@ -36,7 +36,7 @@ void observe_retired(size_t keys, size_t weights) noexcept {
 thread_local bool wait_at_commit{};
 
 void inject(const char* stage) {
-    if (change_file && !strcmp(stage,"reopen") && ++reopens==3) {
+    if (change_file && !strcmp(stage,"reopen") && ++reopens==change_on_reopen) {
         if (replacement) std::ofstream(*change_file,std::ios::binary) << *replacement;
         else std::ofstream(*change_file,std::ios::app|std::ios::binary) << "\n";
     }
@@ -137,7 +137,7 @@ std::string model(unsigned index) {
     return "pl/f_equip/capacity"+std::to_string(index)+"_0000/body/mod/test.mod3";
 }
 fs::path file_for(unsigned index) {
-    return (installed_equipment.native/model(index)).parent_path()/"author.mhwishape";
+    return (installed_equipment.native/model(index)).parent_path()/"test.mhwishape";
 }
 void create(const fs::path& root, const std::string& text, const Geometry& geometry, bool reverse) {
     installed_equipment.native = root;
@@ -145,7 +145,7 @@ void create(const fs::path& root, const std::string& text, const Geometry& geome
         const unsigned j = reverse ? 4-i : i;
         const auto file = file_for(j);
         fs::create_directories(file.parent_path());
-        std::ofstream(file, std::ios::binary) << text;
+        write_fixture(file,{{0,text}});
         installed_equipment.packed.digests[model(j)] = "stock";
         installed_equipment.packed.records[{model(j),0}] = geometry;
     }
@@ -154,21 +154,23 @@ void bounds(const std::string& text) {
     const auto file = file_for(0);
     for (int offset : {-1,0,1}) {
         budget::limits.file = text.size()+offset;
-        if (offset < 0) {
-            unsigned ordinal=UINT_MAX;
-            exceeds([&] { open_shape(file,&ordinal); });
-            assert(ordinal==0);
-        }
-        else assert(open_shape(file));
+        auto in = open_shape(file);
+        auto index = read_directory_index(in);
+        auto parse = [&] { return read_block(in,index.target(0),{installed_equipment.native,&installed_equipment.packed},model(0)); };
+        if (offset < 0) exceeds(parse); else assert(parse().keys.size()==3);
+        budget::limits.file = 32*budget::mib;
+        budget::limits.container = fs::file_size(file)+offset;
+        auto read_index = [&] { auto f=open_shape(file); return read_directory_index(f); };
+        if (offset < 0) exceeds(read_index); else assert(read_index().blocks.size()==1);
+        budget::limits = {};
     }
-    budget::limits = {};
     {
-        std::istringstream shortened(text);
-        shortened.iword(shape_length_slot())=static_cast<long>(text.size()+2);
-        TargetId id;
+        std::istringstream shortened(fixture_container({{0,text}}));
+        auto index = read_directory_index(shortened);
+        shortened.str(shortened.str().substr(0,shortened.str().size()-1));
         bool unreadable=false;
-        try { read_submesh(shortened,file,{installed_equipment.native,&installed_equipment.packed},id); }
-        catch (const std::runtime_error& e) { unreadable=!strcmp(e.what(),"cannot read shape file"); }
+        try { read_block(shortened,index.target(0),{installed_equipment.native,&installed_equipment.packed},model(0)); }
+        catch (const std::runtime_error& e) { unreadable=!strcmp(e.what(),"cannot read V4 block"); }
         assert(unreadable);
     }
     const auto mod = installed_equipment.native/"test-model";
@@ -182,8 +184,8 @@ void bounds(const std::string& text) {
     for (int limit : {2,3,4}) {
         budget::limits.keys = limit;
         auto input = open_shape(file);
-        TargetId id;
-        auto parse = [&] { return read_submesh(input,file,{installed_equipment.native,&installed_equipment.packed},id); };
+        auto index = read_directory_index(input);
+        auto parse = [&] { return read_block(input,index.target(0),{installed_equipment.native,&installed_equipment.packed},model(0)); };
         if (limit == 2) exceeds(parse);
         else assert(parse().keys.size()==3);
     }
@@ -221,13 +223,13 @@ void admission(const std::string& text) {
     const auto file=file_for(4);
     auto header=text.substr(0,text.find('\n'));
     header=header.substr(0,header.rfind(' '))+" 1\n";
-    std::ofstream(file,std::ios::binary) << header << "\"small\" all 0 0 0\nend\n";
+    write_fixture(file,{{0,header + "\"small\" all 0 0 0\nend\n"}});
     budget::limits.resident=total*3/4;
     discover_installed_equipment();
     assert(installed_equipment.previews.size()==4 && file_errors.size()==1);
     assert(!installed_equipment.previews.count({model(3),0}) && installed_equipment.previews.count({model(4),0}));
     reset();
-    std::ofstream(file,std::ios::binary) << text;
+    write_fixture(file,{{0,text}});
 }
 
 void same_directory(const fs::path& root, const std::string& text, const Geometry& geometry) {
@@ -235,14 +237,13 @@ void same_directory(const fs::path& root, const std::string& text, const Geometr
     auto first=file_for(0);
     auto second=file_for(1);
     for (const auto& file : {first,second}) fs::create_directories(file.parent_path());
-    std::ofstream(first,std::ios::binary) << text;
-    std::ofstream(second,std::ios::binary) << text;
-    auto sibling=second.parent_path()/"second.mhwishape";
+    write_fixture(first,{{0,text}});
+    const auto& sibling=second;
     auto data=text;
-    const auto ordinal=data.find(" 0 0 ");
+    const auto ordinal=data.find("0 0 ");
     assert(ordinal!=data.npos);
-    data[ordinal+3]='1';
-    std::ofstream(sibling,std::ios::binary) << data;
+    data[ordinal+2]='1';
+    write_fixture(sibling,{{0,text},{1,data}});
     installed_equipment.packed.records[{model(1),1}]=geometry;
 
     discover_installed_equipment();
@@ -263,14 +264,14 @@ void same_directory(const fs::path& root, const std::string& text, const Geometr
     change_file=&sibling; reopens=0;
     discover_installed_equipment();
     change_file=nullptr;
-    assert(reopens==3 && installed_equipment.previews.size()==1 && mhwi::draw_geometry.size()==1);
-    assert(missing_mesh_status(file_errors,{model(1),0})==MHWI_DATA_UNREADABLE);
+    assert(reopens==2 && installed_equipment.previews.size()==1 && mhwi::draw_geometry.size()==1);
+    assert(missing_mesh_status(file_errors,{model(1),0})==MHWI_DATA_INVALID);
     assert(installed_equipment.previews.at({model(0),0}).record_draw==0 && !file_errors.empty());
     reset();
-    std::string oversized=text;
-    oversized.resize(budget::limits.file+1,'\n');
+    std::string oversized=fixture_container({{0,text},{1,data}});
+    oversized.resize(budget::limits.container+1,'\n');
     for (int cycle=0;cycle<3;++cycle) {
-        std::ofstream(sibling,std::ios::binary) << data;
+        write_fixture(sibling,{{0,text},{1,data}});
         change_file=&sibling; reopens=0; replacement=&oversized;
         discover_installed_equipment();
         change_file=nullptr; replacement=nullptr;
@@ -282,11 +283,24 @@ void same_directory(const fs::path& root, const std::string& text, const Geometr
             assert(!budget::ledger.temporary);
             reset();
         }
-        std::ofstream(sibling,std::ios::binary) << data;
+        write_fixture(sibling,{{0,text},{1,data}});
         discover_installed_equipment();
         assert(installed_equipment.previews.size()==3 && budget::ledger.resident==three);
         reset();
     }
+    // Publish one container in directory two, then mutate the next. Its earlier registration
+    // must be undone, while the ID from the already completed directory remains stable.
+    const auto earlier = second.parent_path()/"aaa.mhwishape";
+    const auto earlier_model = model(1).substr(0,model(1).rfind('/')+1)+"aaa.mod3";
+    installed_equipment.packed.digests[earlier_model]="stock";
+    installed_equipment.packed.records[{earlier_model,0}]=geometry;
+    write_fixture(earlier,{{0,text}});
+    change_file=&second; change_on_reopen=3; reopens=0;
+    discover_installed_equipment();
+    change_file=nullptr; change_on_reopen=2;
+    assert(reopens==3 && installed_equipment.previews.size()==1 && mhwi::draw_geometry.size()==1);
+    assert(installed_equipment.previews.at({model(0),0}).record_draw==0 && !file_errors.empty());
+    reset();
     const auto unit=registration_bytes(first,model(0));
     measure_geometry=true;
     for (int cycle=0;cycle<4;++cycle) {
@@ -450,7 +464,7 @@ void pairing_failures(const fs::path& stock, const std::string& text) {
     const auto valid_model=(stock/stock_model);
     assert(fs::is_regular_file(valid_model));
     const fs::path folder=file_for(1).parent_path();
-    const fs::path matching=folder/"alternative.mod3";
+    const fs::path matching=folder/"test.mod3";
     fs::copy_file(valid_model,matching,fs::copy_options::overwrite_existing);
     // A valid packed match already exists. The loose candidate cannot be ignored.
     budget::limits.model=1;
@@ -479,7 +493,7 @@ void pairing_failures(const fs::path& stock, const std::string& text) {
         assert(found && installed_equipment.previews.count({model(0),0}));
         reset();
     }
-    std::ofstream(file,std::ios::binary) << text;
+    write_fixture(file,{{0,text}});
 }
 void catalogue_diagnostics(const std::string& text, bool enabled) {
     const auto file=file_for(1);
@@ -497,7 +511,7 @@ void catalogue_diagnostics(const std::string& text, bool enabled) {
             std::string name((255-prefix.size()-split)%ch.size(),'x');
             while (name.size()<350) name+=ch;
             const auto key="\""+name+"\" all 1 0 0\nend\n";
-            std::ofstream(file,std::ios::binary) << header.substr(0,header.rfind(' ')) << " 2\n" << key << key;
+            write_fixture(file,{{0,header.substr(0,header.rfind(' ')) + " 2\n" + key + key}});
             discover_installed_equipment();
             assert(file_errors.size()==1 && installed_equipment.previews.size()==4);
             const auto& error=file_errors.front();
@@ -521,14 +535,14 @@ void catalogue_diagnostics(const std::string& text, bool enabled) {
         std::string row;
         unsigned actual=0;
         while (std::getline(input,row)) {
-            assert(row.find("stage=format file_id=")!=row.npos && row.find("author.mhwishape")!=row.npos);
+            assert(row.find("stage=format file_id=")!=row.npos && row.find("test.mhwishape")!=row.npos);
             assert(MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,row.c_str(),-1,nullptr,0)>0);
             ++actual;
         }
         assert(actual==lines);
     }
     observer_output=previous;
-    std::ofstream(file,std::ios::binary) << text;
+    write_fixture(file,{{0,text}});
     discover_installed_equipment();
     const auto handle=select_model(1);
     assert(MHWI_SetEquipmentKey(handle,0,0,.625f));
@@ -538,7 +552,7 @@ void catalogue_diagnostics(const std::string& text, bool enabled) {
     assert(hash!=mismatch.npos);
     mismatch[hash]=mismatch[hash]=='a' ? 'b' : 'a';
     for (int expected : {MHWI_PREVIEW_RETAINED_INVALID,MHWI_PREVIEW_RETAINED_BASE_MISMATCH,MHWI_PREVIEW_RETAINED_UNREADABLE}) {
-        std::ofstream(file,std::ios::binary) << (expected==MHWI_PREVIEW_RETAINED_INVALID ? header+"\ninvalid body\n" : mismatch);
+        write_fixture(file,{{0,expected==MHWI_PREVIEW_RETAINED_INVALID ? header+"\ninvalid body\n" : mismatch}});
         auto& records=installed_equipment.packed.records;
         decltype(installed_equipment.packed.records)::node_type missing;
         if (expected==MHWI_PREVIEW_RETAINED_UNREADABLE) missing=records.extract({model(1),0});
@@ -550,7 +564,7 @@ void catalogue_diagnostics(const std::string& text, bool enabled) {
         assert(result==expected && weight(handle)==.625f);
         assert(budget::ledger.resident==resident && !budget::ledger.temporary);
     }
-    std::ofstream(file,std::ios::binary) << text;
+    write_fixture(file,{{0,text}});
     assert(MHWI_ReloadEquipmentPreviewChecked(handle,0)==MHWI_PREVIEW_LOADED);
     reset();
     std::cout << "PASS startup UTF-8: 2/3/4-byte splits, full path; persistent OOM retained-invalid/retry\n";
@@ -653,13 +667,12 @@ int wmain(int argc, wchar_t** argv) {
     text_boundaries();
     std::ifstream packed(argv[1]);
     installed_equipment.packed.read(packed);
-    std::ifstream shape(argv[2],std::ios::binary);
-    const std::string text{std::istreambuf_iterator<char>(shape),{}};
+    const auto text=fixture_blocks(argv[2]).at(0);
     assert(!text.empty());
     const auto header_end=text.find('\n');
     std::istringstream header(text.substr(0,header_end));
     std::vector<std::string> fields{std::istream_iterator<std::string>(header),{}};
-    auto geometry=declared_geometry(fields.begin()+1);
+    auto geometry=declared_geometry(fields.begin());
     init_player();
     for (bool reverse : {false,true}) {
         create(fs::path(argv[3])/(reverse ? "reverse" : "forward"),text,geometry,reverse);

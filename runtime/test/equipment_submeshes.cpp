@@ -136,16 +136,22 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     expect_named(writer,1,"lift",.6f,"accepted");
     std::cout << "independent reader: arm 0/lift=.25, 1/lift=.6, 1/stretch=.375, 1/corner=.8; mesh 2 empty\n";
 
-    const auto file = directory / "m_arm-1.mhwishape";
+    const auto file = directory / "m_arm001_0000.mhwishape";
     const auto copy = installed_equipment.native / arms;
     fs::create_directories(copy.parent_path());
     fs::copy_file(stock / arms, copy);
-    std::string header;
-    { std::ifstream in(file); std::getline(in, header); }
+    auto blocks = fixture_blocks(file);
+    auto header = blocks.at(1).substr(0,blocks.at(1).find('\n'));
     header.replace(header.rfind(' ')+1, std::string::npos, "3");
     const std::string added = u8"拉伸 \"A\"";
-    std::ofstream(file) << header << '\n' << std::quoted(added)
+    std::ostringstream updated;
+    updated << header << '\n' << std::quoted(added)
                         << " all 0 9 0\nend\n\"corner\" all 0 8 0\nend\n\"lift\" all 0 7 0\nend\n";
+    const auto sibling_block = blocks.at(0);
+    // Shift block 1 and make block 0 unparseable. Reload 1 must consult the new directory only.
+    blocks[0] = "damaged sibling body\n";
+    blocks[1] = updated.str();
+    write_fixture(file,blocks);
     // Change the real catalogue after name lookup, immediately before the public group write.
     auto reload_before_submit = commands;
     reload_before_submit.group = [](const MHWI_EquipmentWrite* writes, uint32_t count, uint32_t* failed) {
@@ -168,11 +174,13 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     expect_weight(MHWI_ARMS,1,added,.125f);
     const auto& preview = installed_equipment.previews.at({arms,1});
     assert(preview.data.keys[2].offset_at(0)[1] == 7);
+    blocks[0] = sibling_block;
+    write_fixture(file,blocks);
     const auto valid = output / "reordered.mhwishape";
     fs::copy_file(file, valid);
-    // A valid V3 for another ordinal cannot replace the registered preview.
-    fs::copy_file(directory / "m_arm-0.mhwishape", file, fs::copy_options::overwrite_existing);
-    assert(MHWI_ReloadEquipmentPreviewChecked(writer,1) == MHWI_PREVIEW_RETAINED_BASE_MISMATCH);
+    // A V4 containing only another ordinal cannot replace the registered preview.
+    write_fixture(file,{{0,blocks.at(0)}});
+    assert(MHWI_ReloadEquipmentPreviewChecked(writer,1) == MHWI_PREVIEW_RETAINED_INVALID);
     expect_weight(MHWI_ARMS,1,"lift",.65f);
     std::ofstream(file) << "broken\n";
     assert(MHWI_ReloadEquipmentPreviewChecked(writer,1) == MHWI_PREVIEW_RETAINED_INVALID);
@@ -239,8 +247,9 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     const auto topo = header.find(alternate.topology);
     assert(topo == std::string::npos);
     header.replace(header.rfind(' ',header.rfind(' ')-1)+1,64,alternate.topology);
-    std::ofstream(file) << header << "\n\"new\" all 0 9 0\nend\n\"corner\" all 0 8 0\nend\n\"lift\" all 0 7 0\nend\n";
-    load_fixture_file(file);
+    blocks[1] = header + "\n\"new\" all 0 9 0\nend\n\"corner\" all 0 8 0\nend\n\"lift\" all 0 7 0\nend\n";
+    write_fixture(file,blocks);
+    load_fixture_file(file,1);
     check_status(writer,1,MHWI_DATA_LOADED);
     assert(MHWI_SetEquipmentKey(writer,1,named(writer,1,"lift"),.4f));
     expect_weight(MHWI_ARMS,1,"lift",.4f);
@@ -253,10 +262,10 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     fs::copy_file(exports / file.lexically_relative(installed_equipment.native), file, fs::copy_options::overwrite_existing);
     installed_equipment.previews.erase({arms,1});
     file_errors.clear();
-    load_fixture_file(file);
+    load_fixture_file(file,1);
     check_status(writer,1,MHWI_DATA_UNREADABLE);
     installed_equipment.extracted = stock;
-    load_fixture_file(file);
+    load_fixture_file(file,1);
     check_status(writer,1,MHWI_DATA_LOADED);
     installed_equipment.extracted.clear();
     std::cout << "missing packed evidence: unavailable; independent extracted MOD3 matches record 6\n";

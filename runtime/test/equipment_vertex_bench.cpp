@@ -11,7 +11,7 @@ int main(int argc, char** argv) {
     using namespace mhwi::equipment;
     const std::filesystem::path root = std::filesystem::absolute(argv[1]);
     Catalogue assets;
-    const auto& mesh = load(assets, root / "pl/f_equip/pl014_0000/body/mod/f_body014_0000-lod0-0.mhwishape", root);
+    const auto& mesh = load(assets, root / "pl/f_equip/pl014_0000/body/mod/f_body014_0000.mhwishape", root);
     if (mesh.keys.size() != 2 || mesh.keys[0].name != "up" || mesh.keys[1].name != "patch")
         throw std::runtime_error("expected the stock chainmail up/patch fixture");
     const auto model = read_model(root, mesh.model);

@@ -34,7 +34,8 @@ inline unsigned missing_mesh_status(const FileErrors& errors, const TargetId& id
     for (const auto& error : errors) {
         for (const auto& target : error.targets) {
             const bool entire_directory = target.second == UINT_MAX && target.first == directory.first;
-            if (target != id && target != directory && !entire_directory) continue;
+            if (target != id && target != directory && !entire_directory &&
+                !(target.first == id.first && target.second == UINT_MAX)) continue;
             if (error.status == MHWI_DATA_INVALID) return error.status;
             status = (std::max)(status, error.status);
         }
@@ -71,162 +72,123 @@ struct EquipmentInstallation {
         std::error_code ec;
         author::Charge listing;
         struct Claim {
+            Claim() = default;
+            Claim(Claim&&) = default;
+            Claim(const Claim&) = delete;
             FileErrors receipt;
-            std::string directory_target;
             uint64_t fingerprint{};
-            bool valid{}, incomplete{};
+            bool valid{};
         };
-        std::map<fs::path, Claim, PathOrder> files;
+        struct Container {
+            std::string model;
+            ShapeDirectory index;
+            FileErrors receipt;
+            std::vector<Claim> claims;
+        };
+        std::map<fs::path, Container, PathOrder> files;
+        const auto directory_name = resource_directory(directory, source.native);
         for (fs::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
-            if (_wcsicmp(it->path().extension().c_str(), L".mhwishape")) continue;
-            listing.add(1024 + author::multiply(it->path().native().size()+1, 24), "directory paths");
-            auto& claim = files[it->path()];
-            claim.directory_target = resource_directory(directory, source.native) + "/";
-            claim.receipt.emplace_back(it->path().u8string(), MHWI_DATA_UNREADABLE,
-                                       std::vector<TargetId>{{"", UINT_MAX}});
+            const auto& path = it->path();
+            if (_wcsicmp(path.extension().c_str(), L".mhwishape")) continue;
+            listing.add(1024 + author::multiply(path.native().size()+1, 24), "directory paths");
+            auto& item = files[path];
+            item.model = directory_name + "/" + normalized_resource_path(path.stem().u8string()) + ".mod3";
+            item.receipt.emplace_back(path.u8string(), MHWI_DATA_UNREADABLE,
+                                      std::vector<TargetId>{{item.model,UINT_MAX}});
         }
         if (ec && ec != std::errc::no_such_file_or_directory) {
             errors.emplace_back(directory.u8string(), MHWI_DATA_UNREADABLE,
-                                std::vector<TargetId>{{resource_directory(directory, source.native)+"/",UINT_MAX}}, ec.message());
+                                std::vector<TargetId>{{directory_name+"/",UINT_MAX}}, ec.message());
             return;
         }
-        if (files.empty()) return;
-        std::vector<const TargetId*> uncertain;
-        uncertain.reserve(files.size());
 
-        std::map<TargetId, std::vector<fs::path>> claims;
-        std::map<std::string, std::set<TargetId>> conflicts;
-        for (auto& [file, claim] : files) {
-            auto& fallback = claim.receipt.front();
-            auto& id = fallback.targets.front();
-            std::ifstream input;
+        auto attempt = [&](FileErrors& receipt, auto action) {
+            auto& err = receipt.front();
             try {
-                input = open_shape(file, &id.second);
-                if (!input) throw std::runtime_error("cannot open shape file");
-                author::Charge probe;
-                read_submesh(input, file, source, id, {}, &probe, &claim.fingerprint);
-                author::checkpoint("claim");
-                claims[id].push_back(file);
-                claim.valid = true;
+                action();
+                return true;
             } catch (const author::Limit& e) {
-                claim.incomplete = true;
-                fallback.status = MHWI_DATA_INVALID;
-                fallback.stage = e.stage;
-                fallback.requested = e.request;
-                fallback.available = e.available;
+                err.status = MHWI_DATA_INVALID;
+                err.stage = e.stage;
+                err.requested = e.request;
+                err.available = e.available;
             } catch (const std::bad_alloc&) {
-                claim.incomplete = true;
-                fallback.stage = "allocation during validation";
-            } catch (const AmbiguousModels& e) {
-                for (const auto& match : e.claims->targets) {
-                    listing.add(640 + author::multiply(match.first.size()+file.native().size()+2, 16), "model claims");
-                    claims[match].push_back(file);
-                    conflicts[match.first].insert(match);
-                    conflicts[file.u8string()].insert(match);
-                }
-            } catch (const UnmatchedModels& e) {
-                if (!e.claims->unreadable.empty()) errors.push_back({file.u8string(), MHWI_DATA_UNREADABLE, e.claims->unreadable, e.what()});
-                if (!e.claims->targets.empty()) errors.push_back({file.u8string(), MHWI_DATA_BASE_MISMATCH, e.claims->targets, e.what()});
-            } catch (const fs::filesystem_error& e) {
-                fallback.stage = "file read";
-                fallback.reason.assign(e.what(), mhwi::utf8_prefix(e.what(), 255));
+                err.stage = "allocation unavailable";
             } catch (const std::runtime_error& e) {
-                const std::string_view reason = e.what();
-                fallback.status = input.bad() || reason.rfind("cannot ", 0) == 0 ? MHWI_DATA_UNREADABLE :
-                    reason.rfind("base_mismatch:", 0) == 0 ? MHWI_DATA_BASE_MISMATCH : MHWI_DATA_INVALID;
-                fallback.stage = fallback.status == MHWI_DATA_INVALID ? "format" : "pairing or read";
-                fallback.reason.assign(reason.data(), mhwi::utf8_prefix(reason, 255));
+                std::string_view reason = e.what();
+                bool unreadable = reason.rfind("cannot ",0)==0 || reason.rfind("invalid MOD3",0)==0 || dynamic_cast<const fs::filesystem_error*>(&e);
+                bool mismatch = reason.rfind("base_mismatch:",0)==0;
+                err.status = unreadable ? MHWI_DATA_UNREADABLE : mismatch ? MHWI_DATA_BASE_MISMATCH : MHWI_DATA_INVALID;
+                err.stage = unreadable ? "file read" : mismatch ? "pairing" : "format";
+                err.reason.assign(reason.data(), mhwi::utf8_prefix(reason,255));
+                mhwi::sanitize_utf8(err.reason.data(),err.reason.size());
+                if (reason.rfind("legacy V3",0)==0) err.targets.clear();
             }
-            if (fallback.stage) {
-                mhwi::sanitize_utf8(fallback.reason.data(),fallback.reason.size());
-                try {
-                    author::checkpoint("error registration");
-                } catch (const std::bad_alloc&) {
-                    fallback.status = MHWI_DATA_UNREADABLE;
-                    fallback.stage = "error registration allocation";
+            try { author::checkpoint("error registration"); }
+            catch (const std::bad_alloc&) { err.status=MHWI_DATA_UNREADABLE; err.stage="error registration allocation"; }
+            errors.splice(errors.end(), receipt);
+            return false;
+        };
+        size_t candidates{};
+        for (auto& [file, item] : files) {
+            attempt(item.receipt, [&] {
+                auto input = open_shape(file);
+                item.index = read_directory_index(input);
+                slot_for(item.model);
+                const auto count = item.index.blocks.size();
+                listing.add(author::multiply(count,sizeof(Claim)+sizeof(TargetId*)+64), "V4 block claims");
+                item.claims.resize(count);
+                for (size_t i=0; i<count; ++i) {
+                    auto& claim = item.claims[i];
+                    const auto& block = item.index.blocks[i];
+                    claim.receipt.emplace_back(file.u8string(), MHWI_DATA_UNREADABLE,
+                        std::vector<TargetId>{{item.model,block.ordinal}});
+                    claim.valid = attempt(claim.receipt, [&] {
+                        author::Charge probe;
+                        read_block(input, block, source, item.model, &probe, &claim.fingerprint);
+                        author::checkpoint("claim");
+                    });
+                    if (claim.valid) ++candidates;
                 }
-            }
-            if (claim.incomplete) {
-                if (id.first.empty()) id.first.swap(claim.directory_target);
-                uncertain.push_back(&id);
-            }
-            if (fallback.stage) errors.splice(errors.end(), claim.receipt);
+            });
         }
-        for (const auto& [id, paths] : claims) {
-            if (paths.size() < 2) continue;
-            conflicts[id.first].insert(id);
-            for (const auto& file : paths) conflicts[file.u8string()].insert(id);
-        }
-        for (const auto& [path, targets] : conflicts)
-            errors.push_back({path, MHWI_DATA_INVALID, {targets.begin(), targets.end()}, "conflicting models or shape files"});
-
-        // Claims are complete before R is consulted. Only one dense candidate uses T at a time.
-        // Publication is private until startup completes. If the directory changes
-        // during this pass, undo only its successful targets in reverse registration order.
         struct Batch {
             Undo& undo;
             std::vector<const TargetId*> ids;
             ~Batch() { for (auto it=ids.rbegin(); it!=ids.rend(); ++it) undo(**it); }
         } batch{undo, {}};
-        batch.ids.reserve(files.size());
-        for (auto& [file, claim] : files) {
-            if (!claim.valid) continue;
-            auto& fallback = claim.receipt.front();
-            const auto& expected = fallback.targets.front();
-            const auto claim_it = claims.find(expected);
-            if (claim_it->second.size() != 1) continue;
-            const bool unresolved = std::any_of(uncertain.begin(), uncertain.end(), [&](const TargetId* target) {
-                const auto& other = *target;
-                return other.second == UINT_MAX || (other.second == expected.second &&
-                    (other.first.empty() || other.first.back() == '/' || other.first == expected.first));
-            });
-            if (unresolved) {
-                fallback.stage = "unresolved directory claim";
-                continue;
-            }
-            const char* allocation_stage = "allocation during preparation";
-            bool verified = false;
-            try {
+        // Receipt target IDs remain alive until after rollback or final success.
+        batch.ids.reserve(candidates);
+        for (auto& [file, item] : files) {
+            if (item.receipt.empty()) continue;
+            auto input = std::ifstream{};
+            if (!attempt(item.receipt, [&] {
                 author::checkpoint("reopen");
-                auto input = open_shape(file);
-                if (!input) throw std::runtime_error("cannot reopen shape");
-                TargetId id;
-                author::Charge charge;
-                uint64_t fingerprint{};
-                auto target = read_submesh(input, file, source, id, {}, &charge, &fingerprint);
-                if (id != expected || fingerprint != claim.fingerprint)
-                    throw std::runtime_error("changed directory claim");
-                verified = true;
-                author::Charge registration;
-                registration.add(registration_bytes(file, id.first), "registration metadata");
-                registration.publish();
-                charge.publish();
-                allocation_stage = "registration allocation";
-                publish(file, target, id, charge, registration);
-                batch.ids.push_back(&claim_it->first);
-                claim.receipt.clear();
-            } catch (const author::Limit& e) {
-                fallback.status = MHWI_DATA_INVALID;
-                fallback.stage = e.stage;
-                fallback.requested = e.request;
-                fallback.available = e.available;
-            } catch (const std::bad_alloc&) {
-                fallback.stage = allocation_stage;
-            } catch (const std::runtime_error&) {
-                verified = false;
-                fallback.stage = "directory changed during validation";
+                input = open_shape(file);
+                const auto current = read_directory_index(input);
+                if (current.fingerprint != item.index.fingerprint)
+                    throw std::runtime_error("directory changed during validation");
+            })) return;
+            for (size_t i=0; i<item.claims.size(); ++i) {
+                auto& claim = item.claims[i];
+                if (!claim.valid) continue;
+                auto& expected = claim.receipt.front().targets.front();
+                bool prepared = false;
+                const bool published = attempt(claim.receipt, [&] {
+                    uint64_t fingerprint{};
+                    author::Charge charge;
+                    auto target = read_block(input,item.index.blocks[i],source,item.model,&charge,&fingerprint);
+                    if (fingerprint != claim.fingerprint) throw std::runtime_error("directory changed during validation");
+                    prepared = true;
+                    author::Charge registration;
+                    registration.add(registration_bytes(file, expected.first), "registration metadata");
+                    registration.publish();
+                    charge.publish();
+                    publish(file,target,expected,charge,registration);
+                    batch.ids.push_back(&expected);
+                });
+                if (!published && !prepared) return;
             }
-            if (!verified && fallback.stage) {
-                // A failed re-read cannot establish the previous ordinal or uniqueness.
-                fallback.targets.front().first.swap(claim.directory_target);
-                fallback.targets.front().second = UINT_MAX;
-                errors.splice(errors.end(), claim.receipt);
-                return;
-            }
-        }
-        for (auto& entry : files) {
-            auto& receipt = entry.second.receipt;
-            if (!receipt.empty() && receipt.front().stage) errors.splice(errors.end(), receipt);
         }
         batch.ids.clear();
     }

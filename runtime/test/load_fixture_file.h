@@ -1,13 +1,13 @@
 #pragma once
-#include <cassert>
+#include "fixture_blocks.h"
 
 // Set up one target for API/draw tests. Directory conflicts are exercised by equipment_pairing_host.
 namespace {
-bool load_fixture_file(const std::filesystem::path& file) {
+bool load_fixture_file(const std::filesystem::path& file, unsigned ordinal = 0) {
     using namespace mhwi::equipment;
     mhwi::author::Charge charge;
     Submesh target{};
-    TargetId id;
+    TargetId id{"",ordinal};
     char reason[256]{};
     const int result = installed_equipment.read(file, target, id, reason, {}, &charge);
     if (result != MHWI_PREVIEW_LOADED) {

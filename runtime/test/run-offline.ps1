@@ -16,7 +16,7 @@ $fixtures = "$PSScriptRoot/fixtures"
 $packed = "$mod/runtime/data/packed-equipment.txt"
 $chainModel = "$stock/pl/f_equip/pl014_0000/body/mod/f_body014_0000.mod3"
 $out = (New-Item -ItemType Directory -Force -Path (Join-Path $Output ("run-" + [Guid]::NewGuid().ToString('N')))).FullName
-$chain = "$out/chainmail/pl/f_equip/pl014_0000/body/mod/f_body014_0000-lod0-0.mhwishape"
+$chain = "$out/chainmail/pl/f_equip/pl014_0000/body/mod/f_body014_0000.mhwishape"
 function Invoke-Checked([string] $Program, [string[]] $Arguments) {
     & $Program @Arguments
     if ($LASTEXITCODE) { throw "$Program exited with $LASTEXITCODE ($Arguments)" }
@@ -25,7 +25,7 @@ function Invoke-Checked([string] $Program, [string[]] $Arguments) {
 Write-Output "Offline evidence: $out"
 Push-Location -LiteralPath $out
 try {
-    Invoke-Checked $pythonExe @("$PSScriptRoot/install_v3_fixtures.py", $stock, $out)
+    Invoke-Checked $pythonExe @("$PSScriptRoot/install_v4_fixtures.py", $stock, $out)
 
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/utf-8','/O2','/MT')
     foreach ($test in 'shape_file','equipment_abi','mesh_upload','equipment_api','chainmail_keys','equipment_shape_file','equipment_draws','draw_allocation','hook_readiness','author_capacity') {
@@ -47,14 +47,14 @@ try {
     Copy-Item "$runtimeDir/MHWI-BlendShape.dll" $plugins
     $legacy = (New-Item -ItemType Directory "$plugins/MHWI-BlendShape").FullName
     $armFolder = 'pl/f_equip/pl014_0000/arm/mod'
-    $arm = "$fixtures/$armFolder/arms.mhwishape"
+    $arm = "$out/api-fixtures/$armFolder/f_arm014_0000.mhwishape"
     $installed = (New-Item -ItemType Directory "$out/nativePC/$armFolder").FullName
     Invoke-Checked ./installed_files.exe @('unconfigured')
     Copy-Item $arm $installed
     Invoke-Checked ./installed_files.exe @('loaded')
-    Move-Item -LiteralPath "$installed/arms.mhwishape" -Destination $legacy
+    Move-Item -LiteralPath "$installed/f_arm014_0000.mhwishape" -Destination $legacy
     Invoke-Checked ./installed_files.exe @('unconfigured')
-    Copy-Item "$legacy/arms.mhwishape" $installed
+    Copy-Item "$legacy/f_arm014_0000.mhwishape" $installed
     Set-Content "$legacy/broken.mhwishape" 'broken'
     Invoke-Checked ./installed_files.exe @('loaded')
     Invoke-Checked ./equipment_abi.exe @("$runtimeDir/MHWI-BlendShape.dll")
@@ -67,7 +67,7 @@ try {
     Invoke-Checked link.exe @('/nologo','/dll','/noentry','/machine:x64','/out:partial-index.dll','partial-index.res')
     Invoke-Checked ./author_capacity.exe @('--unusable-index',"$out/partial-index.dll")
     foreach ($logMode in 'off','on') {
-        Invoke-Checked ./author_capacity.exe @($packed,"$fixtures/v3/f-body.mhwishape","$out/capacity-$logMode",$stock,$logMode)
+        Invoke-Checked ./author_capacity.exe @($packed,"$out/ten/pl/f_equip/pl001_0000/body/mod/f_body001_0000.mhwishape","$out/capacity-$logMode",$stock,$logMode)
     }
     Invoke-Checked ./shape_file.exe
     foreach ($folder in 'new','ten') {
@@ -81,7 +81,7 @@ try {
     Invoke-Checked $pythonExe @('-X','utf8',"$PSScriptRoot/replacement_v3.py","$out/state","$out/check_equipment_shapes.exe",
         "$out/equipment_shape_file.exe","$out/state/replacement_v3_client.exe","$out/equipment_draws.exe")
     Invoke-Checked ./chainmail_keys.exe @($chain,$packed,$fixtures)
-    Invoke-Checked ./equipment_api.exe @($fixtures,$packed,"$stock/pl/f_equip/pl024_0000/body/mod/f_body024_0000.mod3")
+    Invoke-Checked ./equipment_api.exe @("$out/api-fixtures",$packed,"$stock/pl/f_equip/pl024_0000/body/mod/f_body024_0000.mod3")
     Invoke-Checked ./mesh_upload.exe @($chainModel)
     Invoke-Checked ./equipment_draws.exe @("$out/new","$out/ten")
     if ($Hardware) { Invoke-Checked ./equipment_draws.exe @("$out/new","$out/ten",'--hardware') }
@@ -89,12 +89,12 @@ try {
     foreach ($mode in 'success','copy','bind','draw','publication','late','prerequisite') {
         Invoke-Checked ./hook_readiness.exe @($mode,"$out/chainmail",$chain)
     }
-    Invoke-Checked ./draw_allocation.exe @("$out/chainmail",$chain,"$out/new","$out/new/pl/m_equip/pl001_0000/arm/mod/m_arm-1.mhwishape")
+    Invoke-Checked ./draw_allocation.exe @("$out/chainmail",$chain,"$out/new","$out/new/pl/m_equip/pl001_0000/arm/mod/m_arm001_0000.mhwishape")
     if ($ShaderFixtures) {
         Invoke-Checked cl.exe ($flags + @("$PSScriptRoot/equipment_pipeline.cpp",'/Fe:equipment_pipeline.exe','/link','bcrypt.lib','d3dcompiler.lib'))
         Invoke-Checked ./equipment_pipeline.exe @($ShaderFixtures)
         Invoke-Checked ./equipment_draws.exe @('--shader-draws',$ShaderFixtures,"$out/new",
-            "$out/new/pl/m_equip/pl001_0000/arm/mod/m_arm-0.mhwishape")
+            "$out/new/pl/m_equip/pl001_0000/arm/mod/m_arm001_0000-lod0-0.f32")
     } else { Write-Output 'SKIP captured VS classifier and tagged draw tests (supply -ShaderFixtures)' }
     Write-Output "PASS offline regression: hardware=$($Hardware.IsPresent) evidence=$out"
 } finally { Pop-Location }

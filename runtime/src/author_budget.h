@@ -10,7 +10,7 @@
 namespace mhwi::author {
 constexpr size_t mib = 1024 * 1024;
 struct Limits {
-    size_t file = 32*mib, model = 64*mib, dense = 64*mib, keys = 1024;
+    size_t container = 64*mib, file = 32*mib, model = 64*mib, dense = 64*mib, keys = 1024;
     size_t name = 4096, line = 16384, resident = 512*mib, temporary = 128*mib;
 };
 #ifdef MHWI_AUTHOR_TEST

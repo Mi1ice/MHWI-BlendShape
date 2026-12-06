@@ -76,7 +76,7 @@ void run_lists(Commands& cmd,bool close=true) {
 int main(int argc,char** argv) {
     assert(argc==5);
     setup_device(false);
-    std::vector<Target> targets{load_target(argv[1],argv[2]),load_target(argv[3],argv[4])};
+    std::vector<Target> targets{load_target(argv[1],argv[2]),load_target(argv[3],argv[4],1)};
     for (auto& t : targets) {
         auto& m=*t.model;
         m.vb.upload(m.raw.data()+m.vb_offset,field<uint64_t>(m.raw.data()+24));
