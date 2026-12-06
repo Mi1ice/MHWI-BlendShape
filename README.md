@@ -4,13 +4,17 @@
 
 ## 安装与试用
 
-已验证环境为 Steam Build 15539686、DirectX 12 和 Stracker’s Loader。以下路径均相对于游戏根目录。
+首个作者测试版支持 Steam Build 15539686、DirectX 12 和已核对的 Stracker’s Loader 4.0 标准加载链。其他加载器或第三方热重载机制的兼容性不作保证。以下路径均相对于游戏根目录。
 
 1. 将 `MHWI-BlendShape.dll` 放入 `nativePC/plugins/`。要在游戏里用滑块调节，再将 `MHWI-BlendShape-Panel.dll` 放入同一目录。
 2. 将装备的 `.mhwishape` 放入对应的模型目录。如果使用替换装备，将它与配套的 `.mod3` 放在一起。
 3. 启动游戏，穿上对应装备。按 **Del** 打开面板，选中部位和子网格，拖动滑块查看形变。关闭面板后，当前权重会保留。[面板使用说明](panel/README.md)
 
 **原版锁甲示例**　 将[女性锁甲胸甲示例](examples/f_body014_0000-lod0-0.mhwishape)放入 `nativePC/pl/f_equip/pl014_0000/body/mod/`。穿上对应胸甲后，在面板选择身体的子网格 0，把 `up` 从 0 拉到 1，胸甲会抬起。拉回 0 即可复原。
+
+## 更新或卸载运行时
+
+`MHWI-BlendShape.dll` 随游戏进程常驻，不支持在游戏运行期间卸载、替换或热重载。**更新、替换或卸载前，必须完整退出游戏，并在任务管理器中确认 `MonsterHunterWorld.exe` 进程已经结束。** 此后即可在 `nativePC/plugins/` 中替换或移除运行时 DLL。下次启动游戏时加载新安装的版本。
 
 ## 制作形态键
 
