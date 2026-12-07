@@ -11,6 +11,8 @@
 #include "QueueDiscovery.hpp"
 #include "View.hpp"
 #include "PanelLayout.hpp"
+#include "blink/Source.hpp"
+#include "blink/SupportedImage.hpp"
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -95,7 +97,7 @@ struct Renderer {
         ImGui::SetNextWindowPos(ImVec2(ImGui::GetMainViewport()->WorkPos.x+marginX,ImGui::GetMainViewport()->WorkPos.y+marginY),ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize(ImVec2((std::min)(860.f,extent.x-2*marginX),(std::min)(720.f,extent.y-2*marginY)),ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSizeConstraints(ImVec2((std::min)(480.f,extent.x),(std::min)(420.f,extent.y)),extent);bool opened=true;
-        if(ImGui::Begin("装备形态键###MHWI-BlendShape",&opened,ImGuiWindowFlags_NoCollapse)){
+        if(ImGui::Begin("MHWI-BlendShape###MHWI-BlendShape",&opened,ImGuiWindowFlags_NoCollapse)){
             const auto position=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();const auto* viewport=ImGui::GetMainViewport();
             const auto inside=ContainPanel({viewport->WorkPos.x,viewport->WorkPos.y,extent.x,extent.y},{position.x,position.y,size.x,size.y});
             ImGui::SetWindowPos(ImVec2(inside.x,inside.y));ImGui::SetWindowSize(ImVec2(inside.w,inside.h));
@@ -244,13 +246,47 @@ bool Install(HINSTANCE module){
     for(auto& hook:state->hooks)if(!hook.enable())return false;
     state->input.available=true;return true;
 }
+// The pinned panel worker sleeps until a configuration change while expressions are idle.
+void RunExpressions() {
+    const auto image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    blink::Source source(image);
+    bool checked = false, supported = false;
+    auto& view = state->renderer.view;
+    auto& eyes = view.expressions;
+    DWORD delay = INFINITE;
+    while (WaitForSingleObject(eyes.wake, delay) != WAIT_FAILED) {
+        bool checkImage;
+        {
+            std::scoped_lock lock(state->input.gui);
+            checkImage = eyes.enabled && !checked;
+        }
+        if (checkImage) {
+            supported = blink::SupportedImage(image);
+            checked = true;
+        }
+        std::scoped_lock lock(state->input.gui);
+        if (!state->input.available) eyes.enable(false);
+        if (eyes.enabled) {
+            std::array<float, 2> pair{};
+            const auto sample = supported ? source.Capture(pair) : blink::Sample::Unsupported;
+            eyes.sample(sample == blink::Sample::Valid, sample == blink::Sample::Phase, pair, GetTickCount64());
+        }
+        if (eyes.needsOutput() && !view.connected)
+            view.connected = view.preview.api.connect(GetModuleHandleW(L"MHWI-BlendShape.dll"));
+        if (view.connected) eyes.apply(view.preview.api, GetTickCount64());
+        delay = (eyes.enabled || eyes.needsOutput()) ? 8 : INFINITE;
+        if (!state->input.available && !eyes.needsOutput()) return;
+    }
+}
 DWORD WINAPI Worker(void* value){
     HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN|GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,reinterpret_cast<LPCWSTR>(&Worker),&pinned))return 1;
     wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);const auto path=std::filesystem::path(executable);
     if(_wcsicmp(path.filename().c_str(),L"MonsterHunterWorld.exe"))return 2;
     state=new State;
     try {
-        if (!Install(static_cast<HINSTANCE>(value))) state->Disable("hook_install_failed");
+        state->renderer.view.expressions.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!state->renderer.view.expressions.wake || !Install(static_cast<HINSTANCE>(value))) state->Disable("hook_install_failed");
+        else RunExpressions();
     } catch (...) {
         state->Disable("bootstrap_failed");
     }

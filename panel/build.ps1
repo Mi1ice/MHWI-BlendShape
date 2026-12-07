@@ -26,7 +26,7 @@ try {
     $objects = @('Zydis.obj') + @($vendor | ForEach-Object { [IO.Path]::GetFileNameWithoutExtension($_) + '.obj' })
     Invoke-Compiler ($flags + @('/W4','/WX','/LD',"$PSScriptRoot/overlay.cpp") + $objects +
         @('/link','/OUT:MHWI-BlendShape-Panel.dll','/Brepro','user32.lib','gdi32.lib','imm32.lib','d3d12.lib',
-          'dxgi.lib','dxguid.lib','dinput8.lib','d3dcompiler.lib','ole32.lib','dwmapi.lib'))
+          'bcrypt.lib','dxgi.lib','dxguid.lib','dinput8.lib','d3dcompiler.lib','ole32.lib','dwmapi.lib'))
     Copy-Item -LiteralPath "$imgui/LICENSE.txt" -Destination "$out/LICENSE.ImGui.txt" -Force
     Copy-Item -LiteralPath "$hooks/LICENSE.SafetyHook","$hooks/LICENSE.Zydis" -Destination $out -Force
     Invoke-Compiler @('/nologo','/utf-8','/std:c++17','/EHsc','/MT','/W4','/WX','/DNOMINMAX',"/I$imgui",

@@ -1,5 +1,5 @@
 #pragma once
-#include "preview.h"
+#include "ExpressionView.hpp"
 #include "Style.hpp"
 #include <array>
 #include <cmath>
@@ -18,6 +18,7 @@ inline const char* reloadMessage(int result) {
 
 struct View {
     panel::Preview preview;
+    panel::Expressions expressions;
     uint32_t part = MHWI_BODY, mesh = 0;
     bool connected = false;
     const char* notice = "";
@@ -43,7 +44,7 @@ struct View {
                      ui::Tone::Warning, result == MHWI_GROUP_STALE ? 0 : preview.handle);
     }
 
-    void rows() {
+    void rows(const char* model) {
         if (!ImGui::BeginTable("shape-keys", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
             ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY, ImVec2(0, -1))) return;
         ImGui::TableSetupColumn("形态键", ImGuiTableColumnFlags_WidthStretch, 1.3f);
@@ -63,6 +64,7 @@ struct View {
             ImGui::TableSetColumnIndex(1);
             float value{};
             if (preview.read(i, value)) {
+                ImGui::BeginDisabled(expressions.controls(part, model, mesh, preview.names[i]));
                 const float width = ImGui::GetContentRegionAvail().x;
                 const float field = ImGui::CalcTextSize("0.0000000").x + 2 * ImGui::GetStyle().FramePadding.x;
                 const bool beside = width > 2 * field;
@@ -73,6 +75,7 @@ struct View {
                 ImGui::SetNextItemWidth(beside ? field : width);
                 if (ImGui::InputFloat("##weight", &value, 0, 0, "%.7g", ImGuiInputTextFlags_EnterReturnsTrue))
                     edit(i, value);
+                ImGui::EndDisabled();
             } else ui::Line("读取失败", ui::Tone::Warning);
             ImGui::PopID();
         }
@@ -83,13 +86,25 @@ struct View {
 
     void draw() {
         if (!connected) connected = preview.api.connect(GetModuleHandleW(L"MHWI-BlendShape.dll"));
+        if (!ImGui::BeginTabBar("panel-tabs")) return;
+        if (ImGui::BeginTabItem("装备形态键")) {
+            equipment();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("自动表情")) {
+            expressionPage(expressions, connected ? &preview.api : nullptr);
+            ImGui::EndTabItem();
+        }
+        ImGui::EndTabBar();
+    }
+
+    void equipment() {
         if (!connected) { ui::Line("等待装备形态键运行时。", ui::Tone::Warning); return; }
         // Stale writes refer to the previous selection, even if the new gear has no keys.
         if (*notice && !noticeHandle) ImGui::TextWrapped("%s", notice);
-        constexpr std::array<const char*, MHWI_EQUIPMENT_SLOTS> parts{"身体", "腕部", "腰部", "头部", "腿部"};
-        if (ImGui::BeginCombo("装备部位", parts[part])) {
-            for (uint32_t i = 0; i < parts.size(); ++i) {
-                if (ImGui::Selectable(parts[i], i == part) && part != i) {
+        if (ImGui::BeginCombo("装备部位", equipmentParts[part])) {
+            for (uint32_t i = 0; i < std::size(equipmentParts); ++i) {
+                if (ImGui::Selectable(equipmentParts[i], i == part) && part != i) {
                     part = i;
                     mesh = 0;
                     notice = "";
@@ -134,7 +149,7 @@ struct View {
                     info.generation);
         }
         if (*notice && noticeHandle) { ImGui::PushStyleColor(ImGuiCol_Text, ui::Color(tone)); ImGui::TextWrapped("%s", notice); ImGui::PopStyleColor(); }
-        rows();
+        rows(info.model_path);
     }
 };
 }

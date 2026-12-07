@@ -10,16 +10,30 @@ int wmain(int argc, wchar_t** argv) {
     assert(std::filesystem::create_directories(dir));
     installed_equipment.native = dir / "nativePC";
     const char* model = "pl/f_equip/pl024_0000/wst/mod/f_wst024_0000.mod3";
-    const auto file = (installed_equipment.native / model).parent_path() / "waist.mhwishape";
+    const auto file = std::filesystem::path(installed_equipment.native / model).replace_extension(".mhwishape");
     std::filesystem::create_directories(file.parent_path());
-    const std::string header = "MHWI_EQUIPMENT_V3 0 1 6 0 0 2636 6981 3574 15360 684224 158994 32 "
+    const std::string header = "0 1 6 0 0 2636 6981 3574 15360 684224 158994 32 "
         "d341761ea86f928d331e260d579c74ec4d9ba563ea7ebe0825d9d02c2a1ac3ba "
         "50b6d5aa41f4ce616f984df953fbd8064fa58dc5395690451d33d2f72ee0c240 ";
-    std::ofstream(file) << header << "1\n\"加宽\" all 2 0 0\nend\n";
+    const std::string first = "0 0 0 0 0 0 0 817 2316 684224 158994 32 "
+        "ca8b5255c1845dbc56bb8ab577ab3a422b3c7494c1720bf2d8b5453ad6d28664 "
+        "45bf9698e3868f650d8118e7c4dc473b0fe72ce6a3b2a50dbfd7077ea9f6092b "
+        "1\n\"眉\" all 0 1 0\nend\n";
+    auto fixture = [&](const std::string& keys) { write_fixture(file, {{0, first}, {1, header + keys}}); };
+    fixture("1\n\"加宽\" all 2 0 0\nend\n");
+    const char* bodyModel = "pl/f_equip/pl024_0000/body/mod/f_body024_0000.mod3";
+    const auto bodyFile = std::filesystem::path(installed_equipment.native / bodyModel).replace_extension(".mhwishape");
+    std::filesystem::create_directories(bodyFile.parent_path());
+    write_fixture(bodyFile, {{0, "0 0 0 0 0 0 0 720 3744 385888 104880 32 "
+        "7a21ac0d7bbe4c1ef6cbb558bfe4c893cd83f41ad90e7c3188e5ab1618fb5b89 "
+        "5f4b461dfd0c19476253de54d601a9c6ed4dfe60e869d5805a2166e639c49e50 "
+        "1\n\"眉\" all 0 1 0\nend\n"}});
     discover_installed_equipment();
     init_player();
     equip(0x550000, model, {1, 0, 0, 0, 0, 0, 1}, MHWI_WAIST);
-    MHWI_EquipmentInfo waist{};
+    equip(0x400000, bodyModel, {1, 1});
+    MHWI_EquipmentInfo body{}, waist{};
+    assert(MHWI_EquipmentAt(MHWI_BODY, &body));
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
     assert(MHWI_SetEquipmentKey(waist.generation, 1, 0, .6f));
     panel::Preview preview;
@@ -36,7 +50,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(preview.select(waist.generation, 1));
     assert(preview.read(0, weight) && weight == .8f);
     std::puts("PASS adjust to 0.8, close and reopen");
-    std::ofstream(file) << header << "2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n";
+    fixture("2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n");
     assert(preview.reload() == MHWI_PREVIEW_LOADED);
     assert(preview.set(0, 1.f) != MHWI_GROUP_ACCEPTED);
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
@@ -44,6 +58,80 @@ int wmain(int argc, wchar_t** argv) {
     assert((preview.names == std::vector<std::string>{"收紧", "加宽"}));
     assert(preview.read(0, weight) && weight == 0);
     assert(preview.read(1, weight) && weight == .8f);
+    panel::Expressions eyes;
+    const panel::EyeKey brow{MHWI_WAIST, 0, model, "眉"};
+    const panel::EyeKey lid{MHWI_WAIST, 1, model, "收紧"};
+    const panel::EyeKey right{MHWI_WAIST, 1, model, "加宽"};
+    uint64_t now = 1000;
+    auto tick = [&] { eyes.apply(preview.api, now); assert(!eyes.retry); };
+    auto check = [&](uint32_t mesh, uint32_t key, float expected) {
+        float got = -1;
+        assert(MHWI_GetEquipmentKeyWeight(waist.generation, mesh, key, &got) && got == expected);
+    };
+    eyes.enable(true);
+    eyes.sample(true, false, {.25f,.8f}, now);
+    tick();
+    assert(eyes.valid && eyes.weights[0] == .25f && eyes.weights[1] == .8f);
+    eyes.select(lid, 0, true);
+    eyes.select(brow, 0, true);
+    eyes.select(right, 1, true);
+    eyes.select(brow, 1, true); // Duplicate across eyes keeps the original binding.
+    tick();
+    assert(eyes.bindings.size() == 3 && eyes.controls(MHWI_WAIST, model, 0, "眉"));
+    check(0,0,.25f); check(1,0,.25f); check(1,1,.8f);
+    eyes.select(right, 1, false);
+    tick();
+    check(1,1,0); check(0,0,.25f);
+    eyes.select(right, 0, true);
+    tick();
+    check(1,0,.25f); check(1,1,.25f); // Two keys on one mesh and one on another mesh.
+    eyes.select(right, 0, false);
+    eyes.select(right, 1, true);
+    tick();
+    now += 40;
+    eyes.sample(false, true, {}, now);
+    tick();
+    check(1,1,.8f);
+    eyes.sample(false, true, {}, ++now);
+    tick();
+    check(0,0,0); check(1,0,0); check(1,1,0);
+    assert(!eyes.valid);
+    eyes.sample(true, false, {1,0}, ++now);
+    tick();
+    check(0,0,1); check(1,0,1); check(1,1,0);
+    eyes.sample(false, false, {}, ++now);
+    tick();
+    check(0,0,0);
+    fixture("2\n\"加宽\" all 6 0 0\nend\n\"收紧\" all -1 0 0\nend\n");
+    assert(preview.reload() == MHWI_PREVIEW_LOADED);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
+    eyes.sample(true, false, {.25f,.8f}, ++now);
+    eyes.apply(preview.api, now); // Old handles are rejected atomically.
+    assert(eyes.retry);
+    tick();
+    check(1,0,.8f); check(1,1,.25f);
+    eyes.select({MHWI_BODY, 0, bodyModel, "眉"}, 0, true);
+    tick();
+    equip(0x650000, "pl/f_equip/pl001_0000/wst/mod/f_wst001_0000.mod3", {1}, MHWI_WAIST);
+    now += 101; tick();
+    eyes.sample(true, false, {.5f,.8f}, ++now);
+    tick();
+    float remaining{};
+    assert(MHWI_GetEquipmentKeyWeight(body.generation,0,0,&remaining) && remaining == .5f);
+    assert(eyes.bindings.size() == 4 && !eyes.controls(MHWI_WAIST, "other-model", 1, "加宽"));
+    equip(0x550000, model, {1, 0, 0, 0, 0, 0, 1}, MHWI_WAIST);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
+    now += 101; tick();
+    check(1,0,.8f); check(1,1,.5f);
+    eyes.enable(false);
+    tick();
+    check(0,0,0); check(1,0,0); check(1,1,0);
+    assert(!eyes.controls(MHWI_WAIST, model, 1, "加宽") && eyes.bindings.size() == 4);
+    std::puts("PASS independent eyelids, multi-key/mesh writes, rebinding, hold, loss and release");
+    fixture("2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n");
+    assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation,1) == MHWI_PREVIEW_LOADED);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && preview.select(waist.generation, 1));
+    assert(preview.set(1,.8f) == MHWI_GROUP_ACCEPTED);
     std::ofstream(file) << "truncated";
     assert(preview.reload() == MHWI_PREVIEW_RETAINED_INVALID);
     assert(preview.read(1, weight) && weight == .8f);
@@ -58,7 +146,7 @@ int wmain(int argc, wchar_t** argv) {
     view.part = MHWI_WAIST;
     view.mesh = 1;
     view.preview = preview;
-    std::ofstream(file) << header << "1\n\"加宽\" all 3 0 0\nend\n";
+    fixture("1\n\"加宽\" all 3 0 0\nend\n");
     assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation, 1) == MHWI_PREVIEW_LOADED);
     view.edit(0, .2f);
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
