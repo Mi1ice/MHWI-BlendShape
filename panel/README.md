@@ -1,6 +1,6 @@
 # 游戏内装备形态键面板
 
-这是 `MHWI-BlendShape.dll` 的独立调用方，适用于 MHWI Steam Build 15539686、D3D12 与 Stracker’s Loader。
+这是用于公开 API 验证的可选测试工具，也是 `MHWI-BlendShape.dll` 的独立调用方，适用于 MHWI Steam Build 15539686、D3D12 与 Stracker’s Loader。
 
 ## 安装和预览
 
@@ -20,4 +20,10 @@
 
 默认输出到 `build/panel/`，包含 DLL 与第三方许可证。构建器也会编译并执行腰甲预览测试，使用正式装备 API 的离线宿主核验跨调用方读回、调节、关闭、改序重载和失败保留。
 
-面板的 D3D12 显示、输入与布局沿用 MHWI-EquipmentMorph-ImGui。
+## 许可证与署名
+
+面板自有代码采用 [MIT 许可证](../LICENSES/MIT.txt)。
+
+Copyright (c) 2026 Mi1ice
+
+面板包附有 Dear ImGui、内置字体、stb、SafetyHook、Zydis 和 Zycore 的第三方声明。

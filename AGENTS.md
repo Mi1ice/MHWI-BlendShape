@@ -25,7 +25,3 @@ Use four-space indentation and match nearby code. The runtime targets C++17, and
 Run `./runtime/test/run-offline.ps1 -Chunk $chunk -Runtime ./build/equipment -Output ./build/test` after building the runtime. Set `$chunk` to an extracted stock asset root containing `pl/`. The script runs standalone C++ tests and Python checks. Set `-Python` to a specific interpreter if needed. Draw checks default to WARP. Add `-Hardware` for an additional hardware draw check. Name new cases after the behavior they cover, such as `equipment_draws.cpp`.
 
 For rendering changes, verify actual in-game draws and confirm that setting weights to zero restores the base geometry. Record the game build, tested DLL hash, equipment, and draw passes.
-
-## Commits and Pull Requests
-
-Use short, imperative commit subjects, such as `Limit equipment vertex blending to the active key range`. In pull requests, explain the behavior change, link any related issue, and report the checks run. Include screenshots for visible UI changes and draw capture evidence for rendering changes.
