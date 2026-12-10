@@ -3,8 +3,14 @@
 ## Project Structure
 
 - `runtime/src/` implements the Windows D3D12 equipment blend-shape DLL. `runtime/include/` exposes its C API, and `runtime/data/packed-equipment.txt` indexes stock equipment models.
-- `panel/` is the separate in-game ImGui client. `FaceHairToggle/` is an independently built plugin for hiding the player's base face and hair.
+- `panel/` hosts the in-game ImGui client and builds `facial_expression/` into the Panel DLL. `FaceHairToggle/` is an independently built plugin for hiding the player's base face and hair.
 - `tools/` contains the equipment indexer and shape validator. `examples/` provides a C++ API client and sample `.mhwishape` files. Regression cases live in `runtime/test/`, `panel/test/`, and `tools/test/`. Runtime fixtures are under `runtime/test/fixtures/`.
+
+## Architecture and contracts
+
+- Follow the [module boundaries](docs/architecture/Overview.md) when changing dependencies. Keep mesh evidence, manual weights, temporary overrides and draw validation in Runtime. Keep facial semantics, target eligibility and binding policy in Facial Expression.
+- For changes to pose sampling, signal validity, mapping or binding lifetime, follow the [facial expression architecture](docs/architecture/FacialExpression.md) and [semantic and retargeting standard](docs/standards/FacialExpression.md).
+- For changes to a public equipment call, keep the [API contract](docs/API.md), SDK header and export table in sync.
 
 ## Build and Run
 

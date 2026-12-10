@@ -3,7 +3,8 @@
 ## Unreleased
 
 - 自动表情页新增默认关闭的自动张嘴，支持已验证外观配置的女性原生脸。左右眨眼和张嘴共用临时模型白名单，当前准入 Kaguya 头部 LOD 0 子网格 2。其他网格的自动眨眼绑定暂不可用，手动调权仍可使用。
-- 新增当前网格证据查询与临时权重覆盖接口（导出序号 21、22）。面板内的自动表情模块负责判断目标准入及绑定。覆盖与手动帧样本独立，关闭、换装或输入失效后恢复手动值和编辑状态。既有公开手动装备 API 与导出编号保留。
+- Runtime 新增 `MHWI_GetEquipmentMeshEvidence`（21）和 `MHWI_SetEquipmentWeightOverride`（22）。独立客户端也可对一个已取证网格请求临时覆盖；撤销或到期后，后续有效绘制采用手动帧样本。既有公开手动 ABI 保留。开发版旧入口 `MHWI_SetAutomaticEquipmentKeys` 已移除，自动功能请配套更新两份 DLL。 [接口契约](docs/API.md#网格证据与临时权重覆盖)
+- 自动表情的采样、映射和目标准入已迁入 `facial_expression/`，仍随 Panel DLL 构建。新增[总体架构](docs/architecture/Overview.md)与[自动表情架构](docs/architecture/FacialExpression.md)，并修订[表情技术规范](docs/standards/FacialExpression.md)。
 
 ## v0.1.0-alpha
 

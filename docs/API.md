@@ -10,7 +10,7 @@
 | `MHWI_EquipmentMeshStatus` | 查询目标状态，区分未配置、已加载、不可读、数据无效、基准不符。查询失败时保留调用方的输出值。 |
 | `MHWI_EquipmentKeyName` | 以空缓冲和容量 0 查询 UTF-8 字节数（含末尾 NUL），分配后再读；短缓冲保持原样，无效选择返回 0。 |
 | `MHWI_SetEquipmentKey` | 输入句柄、网格序号、键序号和有限权重 [0,1]，成功返回 1，失败返回 0。 |
-| `MHWI_GetEquipmentKeyWeight` | 成功时写出该键的手动请求权重，失败返回 0 并保留输出值。实际外观还受自动覆盖和绘制条件影响。 |
+| `MHWI_GetEquipmentKeyWeight` | 成功时写出该键的手动请求权重，失败返回 0 并保留输出值。实际外观还受临时覆盖和绘制条件影响。 |
 | `MHWI_SetEquipmentKeys` | 一次提交非空 `MHWI_EquipmentWrite` 数组；重复目标的同一键取最后一个值。整组返回 `MHWI_GROUP_ACCEPTED`、`MHWI_GROUP_REJECTED` 或 `MHWI_GROUP_STALE`。可传 `failed_part` 定位要重新枚举的槽，无特定槽时为 `MHWI_EQUIPMENT_SLOTS`。 |
 | `MHWI_GetEquipmentMeshEvidence` | 查询实际加载的 LOD 0 网格内容证据，导出序号 21。 |
 | `MHWI_SetEquipmentWeightOverride` | 替换单一控制器提交的一份临时权重覆盖，导出序号 22。 |
@@ -18,6 +18,8 @@
 | `MHWI_EquipmentFileError` | 从错误索引 0 逐项查询启动发现的文件错误，取得状态和 UTF-8 路径；两次调用取所需字节数和完整路径，返回 0 表示到末尾。 |
 
 换装或成功重载使旧选择句柄失效。即使同名键保权，键顺序也可能改变。每次成功重载后重新调用 `MHWI_EquipmentAt`，按当前模型、LOD 0 序号及 UTF-8 键名重新定位；不要递增句柄、缓存旧键序号或用穿戴身份代替选择句柄。
+
+开发版旧入口 `MHWI_SetAutomaticEquipmentKeys` 已移除，其原序号 21 现在对应不同签名的证据查询。旧开发客户端须改用下列两项具名导出。已公开的手动装备导出保留原签名和序号。 [SDK 头文件](../runtime/include/equipment_api.h) · [导出表](../runtime/equipment.def)
 
 ## 批量权重与画面生效
 
@@ -32,11 +34,11 @@
 
 ## 网格证据与临时权重覆盖
 
-`MHWI_GetEquipmentMeshEvidence(handle, mesh, out)` 以当前选择句柄和 LOD 0 网格请求观察。保持轮询，直到可验证对应本地主角的绘制、模型骨记录范围和上传资源。成功返回 1，失败返回 0 并保留输出。证据含不透明标识、实际 MOD3 记录序号、完整顶点记录、骨记录和 Function ID 映射的字节长度与 SHA-256。每份证据关联当前穿戴、预览版本及顶点和索引资源代。改为观察另一网格会释放原覆盖。控制器应根据用途核对实际内容，再决定是否提交覆盖。
+`MHWI_GetEquipmentMeshEvidence(handle, mesh, out)` 以当前选择句柄和 LOD 0 网格请求观察。保持轮询，直到可验证对应本地主角的绘制、模型骨记录范围和上传资源。成功返回 1，失败返回 0 并保留输出。证据含不透明标识、实际 MOD3 记录序号、完整顶点记录、骨记录和 Function ID 映射的字节长度与 SHA-256。每份证据关联当前穿戴、预览版本及顶点和索引资源代。改为观察另一网格会释放原覆盖。`MHWI_MeshEvidence.id` 供后续提交使用，三个 SHA-256 字段均为 32 字节原始摘要。控制器根据自己的用途核对实际内容；表情驱动还需由 Facial Expression 独立判断目标资格。证据暂缺时，手动权重接口仍可使用。
 
-`MHWI_SetEquipmentWeightOverride(evidence, player, writes, count, accepted)` 接受一个当前网格的整份覆盖。`player` 是当前本地主角实例地址，`writes` 使用现有 `MHWI_EquipmentWrite`。每次调用替换整份集合，重复键取最后一个有效值。返回 1 表示已处理，可能有零项被接受。若提供至少 `count` 字节的 `accepted`，各项返回 1 或 0。运行时在请求、录制和提交阶段复核资源身份。接受请求与实际绘制分别核验。
+`MHWI_SetEquipmentWeightOverride(evidence, player, writes, count, accepted)` 接受一个当前网格的整份覆盖。`player` 是当前本地主角实例地址，`writes` 使用现有 `MHWI_EquipmentWrite`。每次调用替换整份集合，重复键取最后一个有效值。返回 1 表示已处理，可能有零项被接受。`accepted` 可为空；提供时必须容纳 `count` 个字节。每个字节对应一条输入，匹配当前句柄、网格、键范围且权重有限并在 [0,1] 内的项可获接受。证据过期或非零玩家地址不匹配时，调用可返回 1、全部项为 0 并释放旧覆盖。运行时在请求、录制和提交阶段复核资源身份。接受请求与实际绘制分别核验。
 
-该接口面向单一控制器，每次请求只覆盖一个已验证网格。调用方须在 100 ms 内续写有效键，输入失效时从新批中移除相应键。传 `count = 0` 释放整份覆盖，其他参数可置零。调用失败返回 0 并释放现有覆盖。释放、到期或目标失效后，后续有效绘制使用独立的手动帧样本。手动 API 继续读写底值。 [面板操作](../panel/README.md#自动表情)
+该接口面向单一控制器，每次请求只覆盖一个已验证网格。使用期间持续查询同一网格，并在 100 ms 内续写有效键。只轮询证据不会为权重续期。输入失效时从新批中移除相应键。传 `count = 0` 释放整份覆盖，其他参数可置零。调用失败返回 0 并释放现有覆盖。释放、到期或目标失效后，后续有效绘制使用独立的手动帧样本。覆盖期间调用手动 API 可更新和读回底值。例：底值为 0.25 时提交覆盖 0.8，若该项被接受且绘制条件成立，绘制采用 0.8，手动读回仍为 0.25。期间将底值改为 0.4，撤销后下一份就绪的手动帧样本采用 0.4。 [面板操作](../panel/README.md#自动表情)
 
 ## 最小示例：按名字调一个键
 
