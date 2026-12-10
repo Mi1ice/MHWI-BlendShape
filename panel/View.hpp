@@ -44,7 +44,7 @@ struct View {
                      ui::Tone::Warning, result == MHWI_GROUP_STALE ? 0 : preview.handle);
     }
 
-    void rows(const char* model) {
+    void rows() {
         if (!ImGui::BeginTable("shape-keys", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
             ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY, ImVec2(0, -1))) return;
         ImGui::TableSetupColumn("形态键", ImGuiTableColumnFlags_WidthStretch, 1.3f);
@@ -64,7 +64,8 @@ struct View {
             ImGui::TableSetColumnIndex(1);
             float value{};
             if (preview.read(i, value)) {
-                ImGui::BeginDisabled(expressions.controls(part, model, mesh, preview.names[i]));
+                const bool controlled = expressions.controlledWeight(preview.handle, mesh, i, value);
+                ImGui::BeginDisabled(controlled);
                 const float width = ImGui::GetContentRegionAvail().x;
                 const float field = ImGui::CalcTextSize("0.0000000").x + 2 * ImGui::GetStyle().FramePadding.x;
                 const bool beside = width > 2 * field;
@@ -149,7 +150,7 @@ struct View {
                     info.generation);
         }
         if (*notice && noticeHandle) { ImGui::PushStyleColor(ImGuiCol_Text, ui::Color(tone)); ImGui::TextWrapped("%s", notice); ImGui::PopStyleColor(); }
-        rows(info.model_path);
+        rows();
     }
 };
 }

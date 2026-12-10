@@ -12,6 +12,7 @@
 #include "View.hpp"
 #include "PanelLayout.hpp"
 #include "blink/Source.hpp"
+#include "mouth/Source.hpp"
 #include "blink/SupportedImage.hpp"
 #include <filesystem>
 #include <fstream>
@@ -250,6 +251,7 @@ bool Install(HINSTANCE module){
 void RunExpressions() {
     const auto image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     blink::Source source(image);
+    mouth::Source mouthSource(image);
     bool checked = false, supported = false;
     auto& view = state->renderer.view;
     auto& eyes = view.expressions;
@@ -258,24 +260,30 @@ void RunExpressions() {
         bool checkImage;
         {
             std::scoped_lock lock(state->input.gui);
-            checkImage = eyes.enabled && !checked;
+            checkImage = (eyes.enabled || eyes.mouthEnabled) && !checked;
         }
         if (checkImage) {
             supported = blink::SupportedImage(image);
             checked = true;
         }
         std::scoped_lock lock(state->input.gui);
-        if (!state->input.available) eyes.enable(false);
+        if (!state->input.available) {
+            eyes.enable(false);
+            eyes.enableMouth(false);
+        }
         if (eyes.enabled) {
             std::array<float, 2> pair{};
-            const auto sample = supported ? source.Capture(pair) : blink::Sample::Unsupported;
-            eyes.sample(sample == blink::Sample::Valid, sample == blink::Sample::Phase, pair, GetTickCount64());
+            uintptr_t player{};
+            const auto sample = supported ? source.Capture(pair, player) : blink::Sample::Unsupported;
+            eyes.sample(sample == blink::Sample::Valid, sample == blink::Sample::Phase, pair, player, GetTickCount64());
         }
-        if (eyes.needsOutput() && !view.connected)
+        if (eyes.mouthEnabled)
+            eyes.mouthValid = supported && mouthSource.capture(eyes.mouthScore, eyes.mouthPlayer);
+        if ((eyes.enabled || eyes.mouthEnabled) && !view.connected)
             view.connected = view.preview.api.connect(GetModuleHandleW(L"MHWI-BlendShape.dll"));
         if (view.connected) eyes.apply(view.preview.api, GetTickCount64());
-        delay = (eyes.enabled || eyes.needsOutput()) ? 8 : INFINITE;
-        if (!state->input.available && !eyes.needsOutput()) return;
+        delay = (eyes.enabled || eyes.mouthEnabled || eyes.submitted) ? 8 : INFINITE;
+        if (!state->input.available && !eyes.submitted) return;
     }
 }
 DWORD WINAPI Worker(void* value){

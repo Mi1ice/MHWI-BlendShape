@@ -17,6 +17,7 @@ static_assert(std::is_same_v<decltype(&MHWI_GetEquipmentKeyWeight), int (*)(uint
 static_assert(std::is_same_v<decltype(&MHWI_ReloadEquipmentPreviewChecked), int (*)(uint64_t, uint32_t)>);
 static_assert(std::is_same_v<decltype(&MHWI_SetEquipmentKey), int (*)(uint64_t, uint32_t, uint32_t, float)>);
 static_assert(std::is_same_v<decltype(&MHWI_SetEquipmentKeys), int (*)(const MHWI_EquipmentWrite*, uint32_t, uint32_t*)>);
+static_assert(std::is_same_v<decltype(&MHWI_SetAutomaticEquipmentKeys), int (*)(uintptr_t, const MHWI_EquipmentWrite*, uint32_t, uint8_t*)>);
 
 static_assert(sizeof(MHWI_EquipmentInfo) == 112 && offsetof(MHWI_EquipmentInfo, generation) == 0 &&
               offsetof(MHWI_EquipmentInfo, mesh_count) == 8 && offsetof(MHWI_EquipmentInfo, model_path) == 12);
@@ -39,7 +40,7 @@ int wmain(int argc, wchar_t** argv) {
         {5, "MHWI_EquipmentAt"}, {6, "MHWI_EquipmentFileError"}, {7, "MHWI_EquipmentKeyName"},
         {8, "MHWI_EquipmentMesh"}, {9, "MHWI_EquipmentMeshStatus"}, {10, "MHWI_EquipmentWear"},
         {12, "MHWI_GetEquipmentKeyWeight"}, {15, "MHWI_ReloadEquipmentPreviewChecked"},
-        {18, "MHWI_SetEquipmentKey"}, {19, "MHWI_SetEquipmentKeys"}
+        {18, "MHWI_SetEquipmentKey"}, {19, "MHWI_SetEquipmentKeys"}, {21, "MHWI_SetAutomaticEquipmentKeys"}
     };
     constexpr Export retired[] = {
         {1, "MHWI_ChestKeyName"}, {2, "MHWI_ChestMesh"}, {3, "MHWI_ChestWear"}, {4, "MHWI_CurrentChest"},
@@ -73,5 +74,5 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "Unexpected export count: %lu occupied, %lu named\n", occupied, exports->NumberOfNames);
         return 1;
     }
-    std::puts("PASS equipment ABI: 10 named exports at original ordinals, 10 retired exports absent");
+    std::puts("PASS equipment ABI: original exports retained, retired exports absent, automatic entry at 21");
 }

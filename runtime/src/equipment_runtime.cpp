@@ -130,6 +130,7 @@ struct WeightPair {
     std::vector<float> record_weights{};
     uint64_t sampled_frame{};
     mhwi::MeshBinding vertex_source{};
+    uint64_t automatic_epoch{};
     float sampled_weight(size_t key) const {
         return key < record_weights.size() ? record_weights[key] : 0.f;
     }
@@ -215,8 +216,41 @@ UINT64 predicate_offset(unsigned slot, mhwi::EquipmentDrawPass pass) {
 
 mhwi::equipment::EquippedSlotCatalogue catalogue;
 #include "equipped_meshes.inc"
+#include "automatic_expression.inc"
 std::atomic<bool> equipment_reader_ready{false};
 void refresh_equipment(); // Caller holds state_mutex.
+
+bool observe_expression_draw(const SampledRecord& record, const std::array<mhwi::MeshBinding, 2>& mesh, UINT64 constants) {
+    const auto& slot = attachments[MHWI_HEAD - 1];
+    if (slot.generation != record.wear || !draw_belongs_to(constants, slot.snapshot.owner) ||
+        mhwi::equipment::wear_model_path(slot.snapshot).view() != expression_model) return false;
+    auto& proof = automatic_expression.proof;
+    if (proof.wear == record.wear && proof.revision == record.revision && proof.matches(mesh)) {
+        proof.seen = frame;
+        return proof.verified;
+    }
+
+    automatic_expression.invalidate();
+    const auto stream = mesh[0].stream.lock();
+    const auto image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    auto read = [](uintptr_t address, auto& value) { return read_value(address, value); };
+    const auto live = mhwi::equipment::read_equipped_slot(read, image, MHWI_HEAD);
+    uintptr_t wrapper{}, backing{}, type{}, gpu{}, rest{};
+    unsigned char skeleton[96 * 24]{}, mapping[512]{};
+    if (!stream || !(live == slot.snapshot) ||
+        !read(live.source, wrapper) || wrapper != image + 0x354d158 || !read(live.source + 0x60, backing) ||
+        !read(backing, type) || type != image + 0x3539948 || !read(backing + 0x40, gpu) || gpu != stream->address ||
+        !read(live.model + 0xa8, rest) || !read(rest, skeleton) || !read(live.model + 0x1f0, mapping) ||
+        !(live == mhwi::equipment::read_equipped_slot(read, image, MHWI_HEAD))) return false;
+
+    const auto& bytes = stream->record_vertices.at(record.preview->record_draw);
+    proof = {record.wear, record.revision, frame, mesh, false};
+    proof.verified = bytes.size() == 189000 && mhwi::digest_matches(bytes.data(), 189000,
+        "70ec1d41b853d7cb7f851ed7ab67cf44814faeb6912e15b2c752e3bec55ff6da") &&
+        mhwi::digest_matches(skeleton, sizeof(skeleton), "94b9e31c42eb4787dec7d53562a96d8f3ec70ed20c58d5578059739f1dc4414b") &&
+        mhwi::digest_matches(mapping, sizeof(mapping), "8df48d5c4234299b432fda9cefc53f40997cb7980fc5c15e2329920ecd22e984");
+    return proof.verified;
+}
 
 std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDrawPass pass,
                                           DrawTarget target, const std::shared_ptr<mhwi::VerifiedMeshStream>& vertices,
@@ -228,7 +262,8 @@ std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDra
         if (pair && pair->first_pass != pass) {
             // The copied view includes weights, UVs and other attributes from this exact upload.
             if (pair->target != target || pair->sampled_frame != frame || pair->vertex_prefix != prefix ||
-                pair->revision != record.revision || pair->vertex_source.stream.lock() != vertices ||
+                pair->revision != record.revision || pair->automatic_epoch != record.automatic_epoch ||
+                pair->vertex_source.stream.lock() != vertices ||
                 pair->vertex_source.generation != vertices->generation) return {};
             return pair;
         }
@@ -253,6 +288,7 @@ std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDra
     pair->record_weights = record.weights;
     pair->sampled_frame = frame;
     pair->vertex_source = {vertices, vertices->generation};
+    pair->automatic_epoch = record.automatic_epoch;
     if (pass != mhwi::EquipmentDrawPass::forward) pending[key] = pair;
     return pair;
 }
@@ -558,6 +594,11 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                         ? pipeline->model_parameter == owner_slot && state.model_parameter == owner_slot
                         : state.model_parameter.value_or(pipeline->model_parameter) == owner_slot ||
                           (!state.model_parameter && pipeline->model_parameter == UINT_MAX && (slot5_depth || leg_depth));
+                    if (record_target == expression_target && owner_layout && pipeline->record_layout &&
+                        observe_expression_draw(*record, record_bindings, std::get<2>(key)) &&
+                        automatic_expression.sampled && automatic_expression.sampled->automatic_epoch == automatic_expression.epoch &&
+                        automatic_expression.active(frame, GetTickCount64()))
+                        record = &*automatic_expression.sampled;
                     if (can_submit_weights && predicates_ready && state.last_queue == target_queue.Get() &&
                         record->requested && pipeline->record_layout && owner_layout && vertices &&
                         state.has_reset && !state.predicated && (state.dsv || pass == mhwi::EquipmentDrawPass::forward)) {
@@ -710,6 +751,10 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
             if (!weight || weight->sampled_frame != frame) continue;
             const auto generation = weight->part ? attachments[weight->part - 1].generation : catalogue.generation;
             if (weight->generation != generation) continue;
+            if (weight->automatic_epoch && (weight->automatic_epoch != automatic_expression.epoch ||
+                !automatic_expression.active(frame, GetTickCount64()) ||
+                !automatic_expression.proof.matches(batch[i].mesh) ||
+                !automatic_expression.proof.matches(batch[color].mesh))) continue;
             if (!weight->record_weights.empty()) {
                 const auto it = frame_records.find(weight->target);
                 if (it == frame_records.end() || it->second.preview->revision != weight->revision) continue;
@@ -910,6 +955,8 @@ void sample_verified_draws() {
         if (!ambiguous_targets.count(target) && equipment_catalogue(target.first).generation == proof.wear &&
             proof.mesh[0].current() && proof.mesh[1].current()) observed.insert(target);
     sample_equipment_weights(observed);
+    const auto manual = frame_records.find(expression_target);
+    automatic_expression.sample(manual == frame_records.end() ? nullptr : &manual->second, frame, GetTickCount64());
     observed_targets.clear();
     ambiguous_targets.clear();
     pending.clear();
@@ -926,6 +973,7 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT fla
             sample_verified_draws();
         } catch (const std::bad_alloc&) {
             frame_records.clear();
+            automatic_expression.invalidate();
             observed_targets.clear();
             ambiguous_targets.clear();
             pending.clear();

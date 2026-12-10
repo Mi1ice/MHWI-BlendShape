@@ -2,6 +2,19 @@
 #include "../../runtime/test/equipment_api_host.h"
 #include "../View.hpp"
 
+namespace {
+uint64_t accepted_selection{};
+std::vector<MHWI_EquipmentWrite> automatic_requests;
+int accept_automatic(uintptr_t source, const MHWI_EquipmentWrite* writes, uint32_t count, uint8_t* accepted) {
+    automatic_requests.clear();
+    for (uint32_t i = 0; i < count; ++i) {
+        accepted[i] = source == player && writes[i].handle == accepted_selection;
+        if (accepted[i]) automatic_requests.push_back(writes[i]);
+    }
+    return 1;
+}
+}
+
 int wmain(int argc, wchar_t** argv) {
     assert(argc == 3); // packed index, fresh working directory
     std::ifstream index{std::filesystem::path(argv[1])};
@@ -59,75 +72,62 @@ int wmain(int argc, wchar_t** argv) {
     assert(preview.read(0, weight) && weight == 0);
     assert(preview.read(1, weight) && weight == .8f);
     panel::Expressions eyes;
-    const panel::EyeKey brow{MHWI_WAIST, 0, model, "眉"};
-    const panel::EyeKey lid{MHWI_WAIST, 1, model, "收紧"};
-    const panel::EyeKey right{MHWI_WAIST, 1, model, "加宽"};
+    const panel::ExpressionKey mouth{MHWI_WAIST, 0, model, "眉"};
+    const panel::ExpressionKey lid{MHWI_WAIST, 1, model, "收紧"};
+    const panel::ExpressionKey right{MHWI_WAIST, 1, model, "加宽"};
     uint64_t now = 1000;
-    auto tick = [&] { eyes.apply(preview.api, now); assert(!eyes.retry); };
-    auto check = [&](uint32_t mesh, uint32_t key, float expected) {
-        float got = -1;
-        assert(MHWI_GetEquipmentKeyWeight(waist.generation, mesh, key, &got) && got == expected);
-    };
     eyes.enable(true);
-    eyes.sample(true, false, {.25f,.8f}, now);
-    tick();
-    assert(eyes.valid && eyes.weights[0] == .25f && eyes.weights[1] == .8f);
     eyes.select(lid, 0, true);
-    eyes.select(brow, 0, true);
     eyes.select(right, 1, true);
-    eyes.select(brow, 1, true); // Duplicate across eyes keeps the original binding.
+    eyes.select(lid, 1, true);
+    eyes.sample(true, false, {.25f,.8f}, player, now);
+    assert(preview.api.automatic);
+    eyes.apply(preview.api, now);
+    assert(!eyes.controlledWeight(waist.generation, 1, 1, weight));
+    assert(preview.read(1, weight) && weight == .8f);
+
+    // Exercise the panel's three channels with an admitted target response.
+    auto api = preview.api;
+    api.automatic = accept_automatic;
+    accepted_selection = waist.generation;
+    auto tick = [&] { eyes.apply(api, now); };
+    eyes.enableMouth(true);
+    eyes.select(mouth, panel::mouthChannel, true);
+    eyes.select(lid, panel::mouthChannel, true);
+    eyes.mouthPlayer = player;
+    eyes.mouthValid = true;
+    eyes.mouthScore.opening = .6;
     tick();
-    assert(eyes.bindings.size() == 3 && eyes.controls(MHWI_WAIST, model, 0, "眉"));
-    check(0,0,.25f); check(1,0,.25f); check(1,1,.8f);
-    eyes.select(right, 1, false);
+    assert(eyes.bindings.size() == 3 && automatic_requests.size() == 3);
+    assert(eyes.controlledWeight(waist.generation, 0, 0, weight) && weight == .6f);
+    assert(eyes.controlledWeight(waist.generation, 1, 0, weight) && weight == .25f);
+    assert(eyes.controlledWeight(waist.generation, 1, 1, weight) && weight == .8f);
+    eyes.mouthValid = false;
     tick();
-    check(1,1,0); check(0,0,.25f);
-    eyes.select(right, 0, true);
-    tick();
-    check(1,0,.25f); check(1,1,.25f); // Two keys on one mesh and one on another mesh.
-    eyes.select(right, 0, false);
-    eyes.select(right, 1, true);
-    tick();
+    assert(automatic_requests.size() == 2 && !eyes.controlledWeight(waist.generation, 0, 0, weight));
     now += 40;
-    eyes.sample(false, true, {}, now);
+    eyes.sample(false, true, {}, player, now);
     tick();
-    check(1,1,.8f);
-    eyes.sample(false, true, {}, ++now);
+    assert(eyes.controlledWeight(waist.generation, 1, 1, weight) && weight == .8f);
+    eyes.sample(false, true, {}, player, ++now);
     tick();
-    check(0,0,0); check(1,0,0); check(1,1,0);
-    assert(!eyes.valid);
-    eyes.sample(true, false, {1,0}, ++now);
-    tick();
-    check(0,0,1); check(1,0,1); check(1,1,0);
-    eyes.sample(false, false, {}, ++now);
-    tick();
-    check(0,0,0);
+    assert(automatic_requests.empty() && !eyes.controlledWeight(waist.generation, 1, 1, weight));
     fixture("2\n\"加宽\" all 6 0 0\nend\n\"收紧\" all -1 0 0\nend\n");
     assert(preview.reload() == MHWI_PREVIEW_LOADED);
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
-    eyes.sample(true, false, {.25f,.8f}, ++now);
-    eyes.apply(preview.api, now); // Old handles are rejected atomically.
-    assert(eyes.retry);
+    accepted_selection = waist.generation;
+    eyes.sample(true, false, {.25f,.8f}, player, ++now);
     tick();
-    check(1,0,.8f); check(1,1,.25f);
-    eyes.select({MHWI_BODY, 0, bodyModel, "眉"}, 0, true);
+    assert(automatic_requests.empty()); // Cached selection is stale.
+    now += 101;
     tick();
-    equip(0x650000, "pl/f_equip/pl001_0000/wst/mod/f_wst001_0000.mod3", {1}, MHWI_WAIST);
-    now += 101; tick();
-    eyes.sample(true, false, {.5f,.8f}, ++now);
-    tick();
-    float remaining{};
-    assert(MHWI_GetEquipmentKeyWeight(body.generation,0,0,&remaining) && remaining == .5f);
-    assert(eyes.bindings.size() == 4 && !eyes.controls(MHWI_WAIST, "other-model", 1, "加宽"));
-    equip(0x550000, model, {1, 0, 0, 0, 0, 0, 1}, MHWI_WAIST);
-    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
-    now += 101; tick();
-    check(1,0,.8f); check(1,1,.5f);
+    assert(eyes.controlledWeight(waist.generation, 1, 0, weight) && weight == .8f);
+    assert(eyes.controlledWeight(waist.generation, 1, 1, weight) && weight == .25f);
     eyes.enable(false);
     tick();
-    check(0,0,0); check(1,0,0); check(1,1,0);
-    assert(!eyes.controls(MHWI_WAIST, model, 1, "加宽") && eyes.bindings.size() == 4);
-    std::puts("PASS independent eyelids, multi-key/mesh writes, rebinding, hold, loss and release");
+    assert(automatic_requests.empty() && !eyes.controlledWeight(waist.generation, 1, 0, weight));
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 0, &weight) && weight == .8f);
+    std::puts("PASS shared automatic writes: two eyes and mouth, rejected and stale handles, phase hold, loss, release, manual retained");
     fixture("2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n");
     assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation,1) == MHWI_PREVIEW_LOADED);
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && preview.select(waist.generation, 1));

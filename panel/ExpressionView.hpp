@@ -5,27 +5,27 @@
 
 namespace morphgui {
 inline constexpr const char* equipmentParts[]{"身体", "腕部", "腰部", "头部", "腿部"};
-inline constexpr const char* eyelids[]{"左眼睑", "右眼睑"};
+inline constexpr const char* expressionNames[]{"左眼睑", "右眼睑", "张嘴"};
 
-inline void eyeChoice(panel::Expressions& state, const panel::EyeKey& key, unsigned eye) {
+inline void expressionChoice(panel::Expressions& state, const panel::ExpressionKey& key, unsigned channel) {
     const auto binding = state.find(key);
-    bool selected = binding != state.bindings.end() && binding->selected;
-    const bool other = selected && binding->eye != eye;
+    bool selected = binding != state.bindings.end();
+    const bool other = selected && binding->channel != channel;
     ImGui::BeginDisabled(other);
     ImGui::PushID(key.name.c_str());
-    if (ImGui::Checkbox("##bound", &selected)) state.select(key, eye, selected);
+    if (ImGui::Checkbox("##bound", &selected)) state.select(key, channel, selected);
     ImGui::SameLine();
     ImGui::TextUnformatted(key.name.c_str());
-    if (other) { ImGui::SameLine(); ImGui::TextDisabled("已绑定%s", eyelids[1-eye]); }
+    if (other) { ImGui::SameLine(); ImGui::TextDisabled("已绑定%s", expressionNames[binding->channel]); }
     ImGui::PopID();
     ImGui::EndDisabled();
 }
 
-inline void eyeCombo(panel::Expressions& state, const panel::EquipmentApi* api, unsigned eye) {
+inline void expressionCombo(panel::Expressions& state, const panel::EquipmentApi* api, unsigned channel) {
     size_t count = 0;
     std::string label = "未选择";
     for (const auto& b : state.bindings) {
-        if (b.selected && b.eye == eye) { ++count; label = b.target.name; }
+        if (b.channel == channel) { ++count; label = b.target.name; }
     }
     if (count > 1) label = "已选 " + std::to_string(count) + " 项";
     ImGui::SetNextItemWidth(-1);
@@ -59,16 +59,16 @@ inline void eyeCombo(panel::Expressions& state, const panel::EquipmentApi* api, 
                     showHeading = false;
                     any = true;
                 }
-                eyeChoice(state, {part, mesh, slot.model, name}, eye);
+                expressionChoice(state, {part, mesh, slot.model, name}, channel);
             }
             ImGui::PopID();
             ImGui::PopID();
         }
     }
     // Remembered keys may be absent after a gear change; they can still be removed.
-    std::vector<panel::EyeKey> missing;
+    std::vector<panel::ExpressionKey> missing;
     for (const auto& b : state.bindings) {
-        if (!b.selected || b.eye != eye) continue;
+        if (b.channel != channel) continue;
         const auto& k = b.target;
         if (!matches(k.name)) continue;
         const auto& s = state.slots[k.part];
@@ -81,7 +81,7 @@ inline void eyeCombo(panel::Expressions& state, const panel::EquipmentApi* api, 
         ImGui::PushID(k.model.c_str());
         ImGui::PushID(static_cast<int>(k.mesh));
         ImGui::TextDisabled("%s · %s · 子网格 %u", equipmentParts[k.part], k.model.c_str(), k.mesh);
-        eyeChoice(state, k, eye);
+        expressionChoice(state, k, channel);
         ImGui::PopID();
         ImGui::PopID();
     }
@@ -90,6 +90,8 @@ inline void eyeCombo(panel::Expressions& state, const panel::EquipmentApi* api, 
 }
 
 inline void expressionPage(panel::Expressions& state, const panel::EquipmentApi* api) {
+    const bool automaticAvailable = api && api->automatic;
+    ImGui::BeginDisabled(!automaticAvailable);
     bool enabled = state.enabled;
     if (ImGui::Checkbox("启用自动表情", &enabled)) state.enable(enabled);
     if (ImGui::BeginTable("eye-bindings", 3, ImGuiTableFlags_SizingStretchProp)) {
@@ -102,9 +104,9 @@ inline void expressionPage(panel::Expressions& state, const panel::EquipmentApi*
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(eyelids[eye]);
+            ImGui::TextUnformatted(expressionNames[eye]);
             ImGui::TableSetColumnIndex(1);
-            eyeCombo(state, api, eye);
+            expressionCombo(state, api, eye);
             ImGui::TableSetColumnIndex(2);
             if (state.enabled && state.valid) ImGui::Text("%.2f", state.weights[eye]);
             else ImGui::TextUnformatted("—");
@@ -112,7 +114,20 @@ inline void expressionPage(panel::Expressions& state, const panel::EquipmentApi*
         }
         ImGui::EndTable();
     }
-    if (!api) ImGui::TextDisabled("等待装备形态键运行时。");
-    else if (state.retry) ImGui::TextDisabled("装备权重提交失败，正在重试。");
+    ImGui::SeparatorText("自动张嘴");
+    bool mouth = state.mouthEnabled;
+    if (ImGui::Checkbox("启用自动张嘴", &mouth)) state.enableMouth(mouth);
+    ImGui::PushID(static_cast<int>(panel::mouthChannel));
+    expressionCombo(state, api, panel::mouthChannel);
+    ImGui::PopID();
+    if (state.mouthEnabled && state.mouthValid)
+        ImGui::Text("下颌 %.2f    唇隙 %.2f    张嘴 %.2f", state.mouthScore.jaw, state.mouthScore.lips, state.mouthScore.opening);
+    if ((state.enabled && !state.valid) || (state.mouthEnabled && !state.mouthValid))
+        ImGui::TextDisabled("部分启用的原生姿态当前不可用。");
+    if (std::any_of(state.bindings.begin(), state.bindings.end(), [&](const auto& b) {
+        return state.channelReady(b.channel) && b.applied < 0;
+    })) ImGui::TextDisabled("部分绑定未获网格准入，保留手动权重。");
+    ImGui::EndDisabled();
+    if (!automaticAvailable) ImGui::TextDisabled("等待支持自动表情的装备形态键运行时。");
 }
 }

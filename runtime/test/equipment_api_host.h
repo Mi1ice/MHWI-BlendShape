@@ -16,6 +16,8 @@
 namespace {
 std::atomic<bool> equipment_reader_ready{true}, runtime_ready{true};
 #include "../src/equipped_meshes.inc"
+#include "../src/automatic_expression.inc"
+unsigned long long frame = 0;
 std::mutex state_mutex;
 mhwi::equipment::EquippedSlotCatalogue catalogue;
 struct Pair { unsigned part; };

@@ -31,6 +31,7 @@ try {
     foreach ($test in 'shape_file','equipment_abi','mesh_upload','equipment_api','chainmail_keys','equipment_shape_file','equipment_draws','draw_allocation','hook_readiness','author_capacity') {
         $libs = @('bcrypt.lib')
         if ($test -eq 'mesh_upload') { $libs += 'd3d12.lib' }
+        if ($test -eq 'equipment_api') { $libs += 'd3d12.lib','dxgi.lib' }
         if ($test -in 'equipment_draws','draw_allocation','hook_readiness') { $libs += 'd3d12.lib','dxgi.lib','d3dcompiler.lib' }
         Invoke-Checked cl.exe ($flags + @("$PSScriptRoot/$test.cpp","/Fe:$test.exe",'/link') + $libs)
     }

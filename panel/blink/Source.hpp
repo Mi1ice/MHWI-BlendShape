@@ -80,7 +80,7 @@ class Source {
     }
 public:
     explicit Source(uintptr_t image):image_(image) {}
-    Sample Capture(std::array<float,2>& weights) {
+    Sample Capture(std::array<float,2>& weights, uintptr_t& player) {
         Identity before{},after{};
         if (!Links(before)) { checkedModels_=false; previous_={}; return Sample::Missing; }
         const bool changed=before!=previous_;
@@ -93,6 +93,7 @@ public:
         std::array<float,4> raw{},real{};
         if (!Pose(before.auxArray,before.auxMap,true,raw) || !Pose(before.realArray,before.realMap,false,real) ||
             !Read(before.face+0xFBC,contextAfter) || !Links(after) || before!=after) return Sample::Missing;
+        player = before.selection.player;
         if (context!=contextAfter ||
             !appearance_.Capture(after.face,after.pattern,after.fmtc,image_,contextAfter,correctionAfter) || correction!=correctionAfter ||
             !ConsistentPose(raw,real,correction)) return changed?Sample::Missing:Sample::Phase;

@@ -49,7 +49,13 @@ enum { MHWI_GROUP_REJECTED, MHWI_GROUP_ACCEPTED, MHWI_GROUP_STALE };
    Duplicate selections take the last value. Accepted weights can be read
    immediately and are sampled together at the next render frame boundary. */
 MHWI_EQUIPMENT_API int MHWI_SetEquipmentKeys(const MHWI_EquipmentWrite* writes, uint32_t count, uint32_t* failed_part);
-/* Current runtime weight for this wear. On failure return 0 and leave out untouched. */
+/* Replace the panel's temporary automatic writes. Zero count releases every key.
+   Each accepted entry has verified skin and the current selection. If provided,
+   accepted has count bytes (0 or 1 per entry). Later duplicates take precedence.
+   Refresh accepted writes within 100 ms. Expiry or release restores manual weights. */
+MHWI_EQUIPMENT_API int MHWI_SetAutomaticEquipmentKeys(uintptr_t player, const MHWI_EquipmentWrite* writes,
+                                                     uint32_t count, uint8_t* accepted);
+/* Manual weight for this wear. On failure return 0 and leave out untouched. */
 MHWI_EQUIPMENT_API int MHWI_GetEquipmentKeyWeight(uint64_t handle, uint32_t mesh, uint32_t key, float* out);
 /* Reload the installed file for a loaded LOD 0 ordinal. Returns MHWI_PREVIEW_*.
    On success reacquire this slot's selection and choose keys by name. */

@@ -13,6 +13,7 @@ struct EquipmentApi {
     decltype(&MHWI_EquipmentKeyName) name{};
     decltype(&MHWI_GetEquipmentKeyWeight) weight{};
     decltype(&MHWI_SetEquipmentKeys) write{};
+    decltype(&MHWI_SetAutomaticEquipmentKeys) automatic{};
     decltype(&MHWI_ReloadEquipmentPreviewChecked) reload{};
 
     template<class F>
@@ -24,6 +25,8 @@ struct EquipmentApi {
     }
 
     bool connect(HMODULE module) {
+        automatic = nullptr;
+        if (module) resolve(module, automatic, "MHWI_SetAutomaticEquipmentKeys");
         return module && resolve(module, at, "MHWI_EquipmentAt") &&
             resolve(module, mesh, "MHWI_EquipmentMesh") &&
             resolve(module, status, "MHWI_EquipmentMeshStatus") &&
