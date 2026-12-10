@@ -1,6 +1,8 @@
 #pragma once
 #include "../panel/EquipmentClient.hpp"
 #include "mouth/Pose.hpp"
+#include "TargetEligibility.hpp"
+#include "SampleState.hpp"
 #include <algorithm>
 #include <array>
 
@@ -40,6 +42,7 @@ struct Expressions {
     uintptr_t eyePlayer{}, mouthPlayer{};
     uint64_t lastValid{}, nextScan{};
     bool enabled{}, valid{}, mouthEnabled{}, mouthValid{}, submitted{};
+    SampleState eyeSample{}, mouthSample{};
     HANDLE wake{};
 
     void notify() const { if (wake) SetEvent(wake); }
@@ -48,6 +51,7 @@ struct Expressions {
         if (enabled == on) return;
         enabled = on;
         valid = false;
+        eyeSample = SampleState::Unavailable;
         eyePlayer = 0;
         lastValid = 0;
         nextScan = 0;
@@ -58,6 +62,7 @@ struct Expressions {
         if (mouthEnabled == on) return;
         mouthEnabled = on;
         mouthValid = false;
+        mouthSample = SampleState::Unavailable;
         mouthPlayer = 0;
         nextScan = 0;
         notify();
@@ -130,15 +135,21 @@ struct Expressions {
         return false;
     }
 
-    void sample(bool good, bool inconsistent, const std::array<float, 2>& pair, uintptr_t sourcePlayer, uint64_t now) {
-        if (good) {
+    void sample(SampleState sampleState, const std::array<float, 2>& pair, uintptr_t sourcePlayer, uint64_t now) {
+        eyeSample = sampleState;
+        if (sampleState == SampleState::Valid) {
             weights = pair;
             eyePlayer = sourcePlayer;
             valid = true;
             lastValid = now;
-        } else if (!inconsistent || sourcePlayer != eyePlayer || now - lastValid > 40) {
+        } else if (sampleState != SampleState::Phase || sourcePlayer != eyePlayer || now - lastValid > 40) {
             valid = false;
         }
+    }
+
+    void sampleMouth(SampleState sampleState) {
+        mouthSample = sampleState;
+        mouthValid = sampleState == SampleState::Valid;
     }
 
     void apply(const EquipmentApi& api, uint64_t now) {
@@ -148,10 +159,20 @@ struct Expressions {
         requests.clear();
         candidates.clear();
         for (auto& b : bindings) b.applied = -1;
-        if (api.automatic && sourcePlayer && !bindings.empty()) {
+        uint64_t evidenceId = 0;
+        if (api.evidence && api.overrideWeights && sourcePlayer && !bindings.empty()) {
             refresh(api, now);
+            const auto& slot = slots[MHWI_HEAD];
+            MHWI_MeshEvidence evidence{};
+            const bool hasTarget = slot.model == auditedModel && std::any_of(bindings.begin(), bindings.end(), [&](const auto& b) {
+                return channelReady(b.channel) && b.target.part == MHWI_HEAD && b.target.model == auditedModel &&
+                    b.target.mesh == auditedMesh;
+            });
+            if (hasTarget && api.evidence(slot.handle, auditedMesh, &evidence) && eligible(evidence))
+                evidenceId = evidence.id;
             for (auto& b : bindings) {
-                if (!channelReady(b.channel) || !resolve(b)) continue;
+                if (!evidenceId || b.target.part != MHWI_HEAD || b.target.mesh != auditedMesh ||
+                    !channelReady(b.channel) || !resolve(b)) continue;
                 const float value = b.channel == mouthChannel ? static_cast<float>(mouthScore.opening) : weights[b.channel];
                 requests.push_back({b.resolved, b.target.mesh, b.index, value});
                 candidates.push_back(&b);
@@ -159,7 +180,8 @@ struct Expressions {
         }
         if (requests.empty() && !submitted) return;
         accepted.resize(requests.size());
-        if (!api.automatic || !api.automatic(sourcePlayer, requests.data(), static_cast<uint32_t>(requests.size()), accepted.data()))
+        if (!api.overrideWeights ||
+            !api.overrideWeights(evidenceId, sourcePlayer, requests.data(), static_cast<uint32_t>(requests.size()), accepted.data()))
             return;
         submitted = false;
         for (size_t i = 0; i < accepted.size(); ++i) if (accepted[i]) {

@@ -5,6 +5,7 @@ void refresh_equipment() {
         return address > 0xffff && read_value(address, value);
     };
     if (catalogue.refresh(read, reinterpret_cast<mhwi::equipment::Address>(GetModuleHandleW(nullptr)))) {
+        if (weight_override.target && weight_override.target->first == MHWI_BODY) weight_override.invalidate();
         installed_equipment.begin_wear(catalogue);
         forget_equipment_part(MHWI_BODY);
         for (auto it = pending.begin(); it != pending.end();) {
@@ -18,7 +19,7 @@ void refresh_equipment() {
     for (unsigned part = MHWI_ARMS; part < MHWI_EQUIPMENT_SLOTS; ++part) {
         auto& current = attachments[part - 1];
         if (!current.refresh(read, reinterpret_cast<mhwi::equipment::Address>(GetModuleHandleW(nullptr)), part)) continue;
-        if (part == expression_target.first) automatic_expression.invalidate();
+        if (weight_override.target && weight_override.target->first == part) weight_override.invalidate();
         installed_equipment.begin_wear(current, part);
         forget_equipment_part(part);
         for (auto it = pending.begin(); it != pending.end();) {
@@ -172,25 +173,46 @@ int MHWI_SetEquipmentKey(uint64_t handle, uint32_t mesh, uint32_t key, float wei
     return 0;
 }
 
-int MHWI_SetAutomaticEquipmentKeys(uintptr_t source_player, const MHWI_EquipmentWrite* writes,
-                                   uint32_t count, uint8_t* accepted) {
+int MHWI_GetEquipmentMeshEvidence(uint64_t handle, uint32_t mesh, MHWI_MeshEvidence* out) try {
     std::lock_guard lock(state_mutex);
-    auto& state = automatic_expression;
+    if (!out || !runtime_ready.load()) return 0;
+    refresh_equipment();
+    uint32_t keys{};
+    if (current_equipment_mesh(handle, mesh, keys) != MHWI_GROUP_ACCEPTED || !keys) return 0;
+    const auto part = static_cast<unsigned>(handle % MHWI_EQUIPMENT_SLOTS);
+    auto& state = weight_override;
+    state.watch({part, mesh}, GetTickCount64());
+    const auto& slot = equipment_catalogue(part);
+    if (!state.proof.current(frame) || state.proof.wear != slot.generation ||
+        installed_equipment.find(slot, mesh, part)->revision != state.proof.revision ||
+        !same_bone_range(slot.snapshot.model)) return 0;
+    *out = state.proof.content;
+    return 1;
+} catch (...) {
+    return 0;
+}
+
+int MHWI_SetEquipmentWeightOverride(uint64_t evidence, uintptr_t source_player, const MHWI_EquipmentWrite* writes,
+                                    uint32_t count, uint8_t* accepted) {
+    std::lock_guard lock(state_mutex);
+    auto& state = weight_override;
     if (accepted) std::fill_n(accepted, count, uint8_t{});
     if (!count) { state.release(); return 1; }
     if (!writes || !source_player || !runtime_ready.load()) { state.release(); return 0; }
     try {
         refresh_equipment();
-        const auto& slot = equipment_catalogue(expression_target.first);
-        if (source_player != slot.snapshot.player || !state.proof.current(frame) || state.proof.wear != slot.generation) {
+        if (!state.target || !evidence || evidence != state.proof.content.id || !state.proof.current(frame)) {
             state.release();
             return 1;
         }
-        const auto handle = equipment_selection(expression_target.first);
-        const auto mesh = expression_target.second;
+        const auto [part, mesh] = *state.target;
+        const auto& slot = equipment_catalogue(part);
+        const auto handle = equipment_selection(part);
         uint32_t keys{};
-        if (current_equipment_mesh(handle, mesh, keys) != MHWI_GROUP_ACCEPTED || !keys ||
-            installed_equipment.find(slot, mesh, expression_target.first)->revision != state.proof.revision) {
+        if (source_player != slot.snapshot.player || state.proof.wear != slot.generation ||
+            current_equipment_mesh(handle, mesh, keys) != MHWI_GROUP_ACCEPTED || !keys ||
+            installed_equipment.find(slot, mesh, part)->revision != state.proof.revision ||
+            !same_bone_range(slot.snapshot.model)) {
             state.release();
             return 1;
         }
@@ -271,7 +293,7 @@ int MHWI_ReloadEquipmentPreviewChecked(uint64_t handle, uint32_t mesh) try {
         return MHWI_PREVIEW_RETAINED_TOO_LARGE;
     }
     static_assert(std::is_nothrow_swappable_v<Submesh>);
-    if (DrawTarget{part, mesh} == expression_target) automatic_expression.invalidate();
+    if (weight_override.target && weight_override.target->first == part) weight_override.invalidate();
     std::swap(preview.data, target);
     preview.weights.swap(weights);
     preview.charge.swap(candidate);

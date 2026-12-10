@@ -1,12 +1,8 @@
-// FE-001. The first audited target only. These hashes include skin bytes and
-// the skeleton mapping, beyond the ordinary position/topology validation.
-constexpr DrawTarget expression_target{MHWI_HEAD, 2};
-constexpr std::string_view expression_model = "pl/f_equip/pl004_0000/helm/mod/f_helm004_0000.mod3";
-
-struct ExpressionProof {
+struct MeshProof {
+    MHWI_MeshEvidence content{};
     uint64_t wear{}, revision{}, seen{};
+    mhwi::equipment::ModelBoneRange bones;
     std::array<mhwi::MeshBinding, 2> mesh;
-    bool verified{};
 
     bool matches(const std::array<mhwi::MeshBinding, 2>& candidate) const {
         for (size_t i = 0; i < mesh.size(); ++i)
@@ -15,13 +11,15 @@ struct ExpressionProof {
     }
 
     bool current(uint64_t frame_number) const {
-        return verified && frame_number - seen <= 1 && mesh[0].current() && mesh[1].current();
+        return content.id && frame_number - seen <= 1 && mesh[0].current() && mesh[1].current();
     }
 };
 
-struct AutomaticExpression {
+struct WeightOverride {
     using Weights = std::vector<std::pair<uint32_t, float>>;
-    ExpressionProof proof{};
+    std::optional<DrawTarget> target;
+    uint64_t watch_until{}, next_evidence{};
+    MeshProof proof{};
     Weights weights, next;
     uint64_t epoch = 1;
     uint64_t expires{};
@@ -35,6 +33,12 @@ struct AutomaticExpression {
     void invalidate() {
         release();
         proof = {};
+    }
+
+    void watch(DrawTarget requested, uint64_t now) {
+        if (target != requested || now > watch_until) invalidate();
+        target = requested;
+        watch_until = now + 100;
     }
 
     void publish(uint64_t now) {
@@ -57,8 +61,14 @@ struct AutomaticExpression {
         sampled = *manual;
         for (const auto& [key, value] : weights) sampled->weights[key] = value;
         sampled->requested = true;
-        sampled->automatic_epoch = epoch;
+        sampled->override_epoch = epoch;
     }
 };
 
-AutomaticExpression automatic_expression;
+WeightOverride weight_override;
+
+// Also used at the public entry points and before the GPU consumes a recording.
+bool same_bone_range(uintptr_t model) {
+    return mhwi::equipment::read_model_bone_range(
+        [](uintptr_t address, auto& value) { return read_value(address, value); }, model) == weight_override.proof.bones;
+}

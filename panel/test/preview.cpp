@@ -5,10 +5,27 @@
 namespace {
 uint64_t accepted_selection{};
 std::vector<MHWI_EquipmentWrite> automatic_requests;
-int accept_automatic(uintptr_t source, const MHWI_EquipmentWrite* writes, uint32_t count, uint8_t* accepted) {
+bool matchingSkin = true;
+int query_evidence(uint64_t selection, uint32_t mesh, MHWI_MeshEvidence* out) {
+    if (selection != accepted_selection || mesh != 2) return 0;
+    *out = {48, 2, 189000, 96 * 24, 512, {}, {}, {}};
+    auto digest = [](uint8_t (&outBytes)[32], std::string_view hex) {
+        const std::string_view digits = "0123456789abcdef";
+        for (size_t i = 0; i < sizeof(outBytes); ++i)
+            outBytes[i] = static_cast<uint8_t>(16 * digits.find(hex[2*i]) + digits.find(hex[2*i+1]));
+    };
+    digest(out->vertices, "70ec1d41b853d7cb7f851ed7ab67cf44814faeb6912e15b2c752e3bec55ff6da");
+    digest(out->bones, "94b9e31c42eb4787dec7d53562a96d8f3ec70ed20c58d5578059739f1dc4414b");
+    digest(out->mapping, "8df48d5c4234299b432fda9cefc53f40997cb7980fc5c15e2329920ecd22e984");
+    if (!matchingSkin) out->vertices[0] ^= 1;
+    return 1;
+}
+
+int accept_override(uint64_t evidence, uintptr_t source, const MHWI_EquipmentWrite* writes,
+                    uint32_t count, uint8_t* accepted) {
     automatic_requests.clear();
     for (uint32_t i = 0; i < count; ++i) {
-        accepted[i] = source == player && writes[i].handle == accepted_selection;
+        accepted[i] = evidence == 48 && source == player && writes[i].handle == accepted_selection && writes[i].mesh == 2;
         if (accepted[i]) automatic_requests.push_back(writes[i]);
     }
     return 1;
@@ -71,63 +88,87 @@ int wmain(int argc, wchar_t** argv) {
     assert((preview.names == std::vector<std::string>{"收紧", "加宽"}));
     assert(preview.read(0, weight) && weight == 0);
     assert(preview.read(1, weight) && weight == .8f);
+    using facial_expression::SampleState;
     facial_expression::Expressions eyes;
-    const facial_expression::ExpressionKey mouth{MHWI_WAIST, 0, model, "眉"};
-    const facial_expression::ExpressionKey lid{MHWI_WAIST, 1, model, "收紧"};
-    const facial_expression::ExpressionKey right{MHWI_WAIST, 1, model, "加宽"};
+    const facial_expression::ExpressionKey unsupported{MHWI_WAIST, 1, model, "加宽"};
     uint64_t now = 1000;
     eyes.enable(true);
-    eyes.select(lid, 0, true);
-    eyes.select(right, 1, true);
-    eyes.select(lid, 1, true);
-    eyes.sample(true, false, {.25f,.8f}, player, now);
-    assert(preview.api.automatic);
+    eyes.select(unsupported, 0, true);
+    eyes.sample(SampleState::Valid, {.25f,.8f}, player, now);
+    assert(preview.api.evidence && preview.api.overrideWeights);
     eyes.apply(preview.api, now);
     assert(!eyes.controlledWeight(waist.generation, 1, 1, weight));
     assert(preview.read(1, weight) && weight == .8f);
 
-    // Exercise the panel's three channels with an admitted target response.
-    auto api = preview.api;
-    api.automatic = accept_automatic;
-    accepted_selection = waist.generation;
-    auto tick = [&] { eyes.apply(api, now); };
+    const std::string headModel(facial_expression::auditedModel);
+    equip(0x710000, headModel.c_str(), {1,1,1,1}, MHWI_HEAD);
+    MHWI_EquipmentInfo head{};
+    assert(MHWI_EquipmentAt(MHWI_HEAD, &head));
+    auto& headPreview = installed_equipment.previews.try_emplace({headModel, 2}).first->second;
+    headPreview.data.slot = "head";
+    headPreview.data.geometry.record = 2;
+    headPreview.data.keys.resize(3);
+    headPreview.data.keys[0].name = "mouth";
+    headPreview.data.keys[1].name = "left";
+    headPreview.data.keys[2].name = "right";
+    headPreview.weights = {.25f, .1f, .2f};
+    const facial_expression::ExpressionKey mouth{MHWI_HEAD, 2, headModel, "mouth"};
+    const facial_expression::ExpressionKey lid{MHWI_HEAD, 2, headModel, "left"};
+    const facial_expression::ExpressionKey right{MHWI_HEAD, 2, headModel, "right"};
     eyes.enableMouth(true);
+    eyes.select(lid, 0, true);
+    eyes.select(right, 1, true);
+    eyes.select(lid, 1, true);
     eyes.select(mouth, facial_expression::mouthChannel, true);
     eyes.select(lid, facial_expression::mouthChannel, true);
+
+    auto api = preview.api;
+    api.evidence = query_evidence;
+    api.overrideWeights = accept_override;
+    accepted_selection = head.generation;
+    auto tick = [&] { eyes.apply(api, now); };
     eyes.mouthPlayer = player;
-    eyes.mouthValid = true;
+    eyes.sampleMouth(SampleState::Valid);
     eyes.mouthScore.opening = .6;
     tick();
-    assert(eyes.bindings.size() == 3 && automatic_requests.size() == 3);
-    assert(eyes.controlledWeight(waist.generation, 0, 0, weight) && weight == .6f);
-    assert(eyes.controlledWeight(waist.generation, 1, 0, weight) && weight == .25f);
-    assert(eyes.controlledWeight(waist.generation, 1, 1, weight) && weight == .8f);
-    eyes.mouthValid = false;
+    assert(eyes.bindings.size() == 4 && automatic_requests.size() == 3);
+    assert(eyes.controlledWeight(head.generation, 2, 0, weight) && weight == .6f);
+    assert(eyes.controlledWeight(head.generation, 2, 1, weight) && weight == .25f);
+    assert(eyes.controlledWeight(head.generation, 2, 2, weight) && weight == .8f);
+    eyes.mouthScore.opening = 0;
     tick();
-    assert(automatic_requests.size() == 2 && !eyes.controlledWeight(waist.generation, 0, 0, weight));
+    assert(eyes.controlledWeight(head.generation, 2, 0, weight) && weight == 0);
+    matchingSkin = false;
+    tick();
+    assert(automatic_requests.empty() && !eyes.controlledWeight(head.generation, 2, 2, weight));
+    matchingSkin = true;
+
+    eyes.sampleMouth(SampleState::InvalidIdentity);
+    tick();
+    assert(automatic_requests.size() == 2 && !eyes.controlledWeight(head.generation, 2, 0, weight));
     now += 40;
-    eyes.sample(false, true, {}, player, now);
+    eyes.sample(SampleState::Phase, {}, player, now);
     tick();
-    assert(eyes.controlledWeight(waist.generation, 1, 1, weight) && weight == .8f);
-    eyes.sample(false, true, {}, player, ++now);
+    assert(eyes.controlledWeight(head.generation, 2, 2, weight) && weight == .8f);
+    eyes.sample(SampleState::Phase, {}, player, ++now);
     tick();
-    assert(automatic_requests.empty() && !eyes.controlledWeight(waist.generation, 1, 1, weight));
-    fixture("2\n\"加宽\" all 6 0 0\nend\n\"收紧\" all -1 0 0\nend\n");
-    assert(preview.reload() == MHWI_PREVIEW_LOADED);
-    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
-    accepted_selection = waist.generation;
-    eyes.sample(true, false, {.25f,.8f}, player, ++now);
+    assert(automatic_requests.empty() && !eyes.controlledWeight(head.generation, 2, 2, weight));
+    equip(0x720000, headModel.c_str(), {1,1,1,1}, MHWI_HEAD);
+    std::swap(headPreview.data.keys[1], headPreview.data.keys[2]);
+    assert(MHWI_EquipmentAt(MHWI_HEAD, &head));
+    accepted_selection = head.generation;
+    eyes.sample(SampleState::Valid, {.25f,.8f}, player, ++now);
     tick();
     assert(automatic_requests.empty()); // Cached selection is stale.
     now += 101;
     tick();
-    assert(eyes.controlledWeight(waist.generation, 1, 0, weight) && weight == .8f);
-    assert(eyes.controlledWeight(waist.generation, 1, 1, weight) && weight == .25f);
+    assert(eyes.controlledWeight(head.generation, 2, 1, weight) && weight == .8f);
+    assert(eyes.controlledWeight(head.generation, 2, 2, weight) && weight == .25f);
     eyes.enable(false);
     tick();
-    assert(automatic_requests.empty() && !eyes.controlledWeight(waist.generation, 1, 0, weight));
-    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 0, &weight) && weight == .8f);
-    std::puts("PASS shared automatic writes: two eyes and mouth, rejected and stale handles, phase hold, loss, release, manual retained");
+    assert(automatic_requests.empty() && !eyes.controlledWeight(head.generation, 2, 1, weight));
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .8f);
+    std::puts("PASS expression binding: three channels, valid zero, altered skin, stale selection, phase hold, loss and release");
     fixture("2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n");
     assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation,1) == MHWI_PREVIEW_LOADED);
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && preview.select(waist.generation, 1));

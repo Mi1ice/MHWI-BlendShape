@@ -27,11 +27,11 @@ public:
         if (state.enabled) {
             std::array<float, 2> pair{};
             uintptr_t sourcePlayer{};
-            const auto sample = supported_ ? blink_.Capture(pair, sourcePlayer) : blink::Sample::Unsupported;
-            state.sample(sample == blink::Sample::Valid, sample == blink::Sample::Phase, pair, sourcePlayer, GetTickCount64());
+            const auto sample = supported_ ? blink_.Capture(pair, sourcePlayer) : SampleState::Unsupported;
+            state.sample(sample, pair, sourcePlayer, GetTickCount64());
         }
         if (state.mouthEnabled)
-            state.mouthValid = supported_ && mouth_.capture(state.mouthScore, state.mouthPlayer);
+            state.sampleMouth(supported_ ? mouth_.capture(state.mouthScore, state.mouthPlayer) : SampleState::Unsupported);
     }
 };
 }

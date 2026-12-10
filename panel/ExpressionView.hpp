@@ -90,7 +90,7 @@ inline void expressionCombo(facial_expression::Expressions& state, const panel::
 }
 
 inline void expressionPage(facial_expression::Expressions& state, const panel::EquipmentApi* api) {
-    const bool automaticAvailable = api && api->automatic;
+    const bool automaticAvailable = api && api->evidence && api->overrideWeights;
     ImGui::BeginDisabled(!automaticAvailable);
     bool enabled = state.enabled;
     if (ImGui::Checkbox("启用自动表情", &enabled)) state.enable(enabled);

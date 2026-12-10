@@ -2,7 +2,7 @@
 #include "../../examples/equipment_command.h"
 #include <dxgi1_4.h>
 
-void check_automatic_expression() {
+void check_weight_override() {
     using Microsoft::WRL::ComPtr;
     ComPtr<IDXGIFactory4> factory;
     ComPtr<IDXGIAdapter1> adapter;
@@ -13,11 +13,20 @@ void check_automatic_expression() {
     auto stream = std::make_shared<mhwi::VerifiedMeshStream>();
     assert(SUCCEEDED(device->CreateFence(1, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&stream->completion))));
 
-    equip(0xb00000, expression_model.data(), {1,1,1,1}, MHWI_HEAD);
+    constexpr char model[] = "pl/f_equip/pl005_0000/helm/mod/f_helm005_0000.mod3";
+    constexpr Address instance = 0xb00000;
+    constexpr Address local = instance + 0x3000;
+    constexpr uint32_t count = 47;
+    const DrawTarget target{MHWI_HEAD, 2};
+    equip(instance, model, {1,1,1,1}, MHWI_HEAD);
+    put(instance + 0xa8, Address{instance + 0x4000});
+    put(instance + 0xb0, count);
+    put(instance + 0xb8, local);
+    put(instance + 0xc0, local + count * 64 + 0x60);
     MHWI_EquipmentInfo head{};
     assert(MHWI_EquipmentAt(MHWI_HEAD, &head));
     for (const unsigned mesh : {0u, 2u}) {
-        auto& preview = installed_equipment.previews.try_emplace({std::string(expression_model), mesh}).first->second;
+        auto& preview = installed_equipment.previews.try_emplace({std::string(model), mesh}).first->second;
         preview.data.slot = "head";
         preview.data.geometry.record = mesh;
         preview.weights.resize(3);
@@ -26,21 +35,40 @@ void check_automatic_expression() {
     assert(MHWI_SetEquipmentKey(head.generation, 2, 1, .15f));
     sample_equipment_weights({});
 
-    auto& state = automatic_expression;
+    auto& state = weight_override;
+    MHWI_MeshEvidence evidence{};
+    assert(!MHWI_GetEquipmentMeshEvidence(head.generation, 2, &evidence) && !evidence.id);
+    assert(state.target == target);
+    const auto read = [](Address address, auto& value) { return read_value(address, value); };
+    const auto range = mhwi::equipment::read_model_bone_range(read, instance);
+    assert(range.count == count && range.records == instance + 0x4000);
     const auto wear = equipment_catalogue(MHWI_HEAD).generation;
     const mhwi::MeshBinding binding{stream, stream->generation};
-    state.proof = {wear, 0, frame, {binding, binding}, false};
+
     const MHWI_EquipmentWrite writes[]{{head.generation, 2, 0, .8f}, {head.generation, 2, 1, .4f},
                                       {head.generation, 2, 2, .7f}, {head.generation, 0, 0, .9f}};
     std::array<uint8_t, 4> accepted{};
-    const auto send = [&](uintptr_t source) {
-        return MHWI_SetAutomaticEquipmentKeys(source, writes, static_cast<uint32_t>(std::size(writes)), accepted.data());
+    const auto send = [&](uintptr_t source, uint64_t id = 48) {
+        return MHWI_SetEquipmentWeightOverride(id, source, writes, static_cast<uint32_t>(std::size(writes)), accepted.data());
     };
     assert(send(player) && (accepted == std::array<uint8_t, 4>{0,0,0,0}));
-    state.proof.verified = true; // Fixture supplies successful skin/owner proof. Live tests exercise the hashes.
+    // The API host supplies the draw capture. Product builds take it from the upload and model.
+    MHWI_MeshEvidence capture{};
+    capture.id = 48;
+    capture.record = 2;
+    capture.bone_bytes = 47 * 24;
+    state.proof = {capture, wear, 0, frame, range, {binding, binding}};
+    assert(MHWI_GetEquipmentMeshEvidence(head.generation, 2, &evidence));
+    assert(evidence.id == capture.id && evidence.bone_bytes == capture.bone_bytes);
+    assert(!MHWI_GetEquipmentMeshEvidence(head.generation + MHWI_EQUIPMENT_SLOTS, 2, &evidence) && evidence.id == capture.id);
+    assert(send(player, 49) && !accepted[0]);
+    put(instance + 0xb0, count + 1);
+    assert(!MHWI_GetEquipmentMeshEvidence(head.generation, 2, &evidence));
+    assert(send(player) && !accepted[0]);
+    put(instance + 0xb0, count);
     assert(send(player + 8) && (accepted == std::array<uint8_t, 4>{0,0,0,0}));
     assert(send(player) && (accepted == std::array<uint8_t, 4>{1,1,1,0}));
-    const auto& manual = frame_records.at(expression_target);
+    const auto& manual = frame_records.at(target);
     state.sample(&manual, frame, GetTickCount64());
     assert(state.sampled && (state.sampled->weights == std::vector<float>{.8f,.4f,.7f}));
     assert((manual.weights == std::vector<float>{.25f,.15f,0.f}));
@@ -50,22 +78,24 @@ void check_automatic_expression() {
     const auto epoch = state.epoch;
     const MHWI_EquipmentWrite group[]{{head.generation, 2, 1, .2f}, {head.generation, 0, 0, .3f}};
     assert(MHWI_SetEquipmentKeys(group, 2, nullptr) == MHWI_GROUP_ACCEPTED);
-    assert(MHWI_SetAutomaticEquipmentKeys(0, nullptr, 0, nullptr) && state.epoch != epoch);
-    sample_equipment_weights({expression_target});
-    state.sample(&frame_records.at(expression_target), frame, GetTickCount64());
-    assert(!state.sampled && (frame_records.at(expression_target).weights == std::vector<float>{.25f,.15f,0.f}));
-    sample_equipment_weights({expression_target, {MHWI_HEAD, 0}});
-    assert((frame_records.at(expression_target).weights == std::vector<float>{.25f,.2f,0.f}));
+    put(instance + 0xb0, 0u);
+    assert(MHWI_SetEquipmentWeightOverride(0, 0, nullptr, 0, nullptr) && state.epoch != epoch);
+    put(instance + 0xb0, count);
+    sample_equipment_weights({target});
+    state.sample(&frame_records.at(target), frame, GetTickCount64());
+    assert(!state.sampled && (frame_records.at(target).weights == std::vector<float>{.25f,.15f,0.f}));
+    sample_equipment_weights({target, {MHWI_HEAD, 0}});
+    assert((frame_records.at(target).weights == std::vector<float>{.25f,.2f,0.f}));
 
     assert(send(player) && accepted[0]);
-    state.sample(&frame_records.at(expression_target), frame, state.expires + 1);
+    state.sample(&frame_records.at(target), frame, state.expires + 1);
     assert(!state.sampled && state.weights.empty());
     assert(send(player) && accepted[0]);
     ++stream->generation;
     assert(send(player) && !accepted[0] && state.weights.empty());
-    equip(0xb10000, expression_model.data(), {1,1,1,1}, MHWI_HEAD);
-    assert(send(player) && !accepted[0] && !state.proof.verified);
-    std::puts("PASS automatic expression: proof, source, mouth and eyelids, manual group fallback, expiry, upload and wear");
+    equip(0xb10000, model, {1,1,1,1}, MHWI_HEAD);
+    assert(send(player) && !accepted[0] && !state.proof.content.id);
+    std::puts("PASS mesh evidence and weight override: range, stale identity, source, manual group fallback, release, expiry, upload and wear");
 }
 
 int main(int argc, char** argv) {
@@ -388,7 +418,7 @@ int main(int argc, char** argv) {
     sample_equipment_weights({});
     assert((frame_records.at({MHWI_HEAD, 0}).weights == std::vector<float>{.6f, .25f}));
     std::cout << "PASS V4 reload: both key weights reach the draw sample\n";
-    check_automatic_expression();
+    check_weight_override();
     fs::remove_all(root);
     std::cout << "PASS missing, sharing violation, corrupt record, unattributed file, isolated wrist=0.6\n";
     std::cout << "PASS matching MOD3 and changed ordered position at same path\n";

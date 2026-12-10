@@ -12,7 +12,8 @@
 | `MHWI_SetEquipmentKey` | 输入句柄、网格序号、键序号和有限权重 [0,1]，成功返回 1，失败返回 0。 |
 | `MHWI_GetEquipmentKeyWeight` | 成功时写出该键的手动请求权重，失败返回 0 并保留输出值。实际外观还受自动覆盖和绘制条件影响。 |
 | `MHWI_SetEquipmentKeys` | 一次提交非空 `MHWI_EquipmentWrite` 数组；重复目标的同一键取最后一个值。整组返回 `MHWI_GROUP_ACCEPTED`、`MHWI_GROUP_REJECTED` 或 `MHWI_GROUP_STALE`。可传 `failed_part` 定位要重新枚举的槽，无特定槽时为 `MHWI_EQUIPMENT_SLOTS`。 |
-| `MHWI_SetAutomaticEquipmentKeys` | 由面板提交当前本地主角的整份自动覆盖，导出序号为 21。传 `count = 0` 释放全部自动权重。其他参数和返回值见下文。 |
+| `MHWI_GetEquipmentMeshEvidence` | 查询实际加载的 LOD 0 网格内容证据，导出序号 21。 |
+| `MHWI_SetEquipmentWeightOverride` | 替换单一控制器提交的一份临时权重覆盖，导出序号 22。 |
 | `MHWI_ReloadEquipmentPreviewChecked` | 仅请求当前已加载目标。返回 `MHWI_PREVIEW_LOADED` 时，立即重新枚举该槽及键名。返回 `UNREADABLE / INVALID / BASE_MISMATCH / TOO_LARGE`（均带 `MHWI_PREVIEW_RETAINED_` 前缀）表示保留旧预览、权重和有效选择；修复后可重试。`MHWI_PREVIEW_REJECTED` 表示请求未获接受，应检查就绪状态、当前选择及目标。 |
 | `MHWI_EquipmentFileError` | 从错误索引 0 逐项查询启动发现的文件错误，取得状态和 UTF-8 路径；两次调用取所需字节数和完整路径，返回 0 表示到末尾。 |
 
@@ -29,13 +30,13 @@
 
 这两个用例中，条件恢复后的首个完整帧，两件装备都按原请求权重绘制，无需重新写入。其他故障的恢复行为，以及游戏中出现这些差异的频率、持续时间和实际影响，仍待确认。[支持范围](../README.md)
 
-## 自动表情权重
+## 网格证据与临时权重覆盖
 
-面板通过 `MHWI_SetAutomaticEquipmentKeys(player, writes, count, accepted)` 同时提交左眼睑、右眼睑和张嘴。`player` 是提供姿态的本地主角实例地址，`writes` 沿用 `MHWI_EquipmentWrite` 和当前选择句柄。每次调用替换整份自动覆盖。重复键取最后一个通过校验的值。运行时为当前穿戴、模型上传和绘制重新验证资格。当前临时白名单仅覆盖已审计的 Kaguya 头部 LOD 0 子网格 2。
+`MHWI_GetEquipmentMeshEvidence(handle, mesh, out)` 以当前选择句柄和 LOD 0 网格请求观察。保持轮询，直到可验证对应本地主角的绘制、模型骨记录范围和上传资源。成功返回 1，失败返回 0 并保留输出。证据含不透明标识、实际 MOD3 记录序号、完整顶点记录、骨记录和 Function ID 映射的字节长度与 SHA-256。每份证据关联当前穿戴、预览版本及顶点和索引资源代。改为观察另一网格会释放原覆盖。控制器应根据用途核对实际内容，再决定是否提交覆盖。
 
-返回 `1` 表示请求已处理，所有条目均被拒绝时也可能返回 `1`。如需逐项确认，提供至少 `count` 字节的 `accepted` 缓冲区。每项填 `1` 表示已接受，`0` 表示未接受。实际绘制时还会复核资格。调用失败返回 `0` 并释放现有自动权重。传 `count = 0` 时可将地址和缓冲区参数置空，返回 `1`。
+`MHWI_SetEquipmentWeightOverride(evidence, player, writes, count, accepted)` 接受一个当前网格的整份覆盖。`player` 是当前本地主角实例地址，`writes` 使用现有 `MHWI_EquipmentWrite`。每次调用替换整份集合，重复键取最后一个有效值。返回 1 表示已处理，可能有零项被接受。若提供至少 `count` 字节的 `accepted`，各项返回 1 或 0。运行时在请求、录制和提交阶段复核资源身份。接受请求与实际绘制分别核验。
 
-调用方须在 100 毫秒内刷新自动覆盖。输入失效时从新请求中移除对应的键，全部失效时清空请求。释放、到期或目标资格失效后恢复手动权重。手动写入与读回继续独立工作。自动接口面向单一面板调用方，共用一份自动权重。 [面板操作](../panel/README.md#自动表情)
+该接口面向单一控制器，每次请求只覆盖一个已验证网格。调用方须在 100 ms 内续写有效键，输入失效时从新批中移除相应键。传 `count = 0` 释放整份覆盖，其他参数可置零。调用失败返回 0 并释放现有覆盖。释放、到期或目标失效后，后续有效绘制使用独立的手动帧样本。手动 API 继续读写底值。 [面板操作](../panel/README.md#自动表情)
 
 ## 最小示例：按名字调一个键
 

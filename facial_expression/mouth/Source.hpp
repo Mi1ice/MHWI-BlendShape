@@ -1,8 +1,10 @@
 #pragma once
 #include "Pose.hpp"
 #include "../native/Player.hpp"
+#include "../SampleState.hpp"
 
 namespace mouth {
+using facial_expression::SampleState;
 class Source {
     struct Face {
         facial_expression::native::Selection selection;
@@ -56,35 +58,40 @@ class Source {
 public:
     explicit Source(uintptr_t image) : image_(image) {}
 
-    bool capture(Score& score, uintptr_t& player) {
+    SampleState capture(Score& score, uintptr_t& player) {
         using namespace facial_expression::native;
         Face before{}, after{};
-        if (!links(before)) { verified_ = {}; return false; }
+        if (!links(before)) { verified_ = {}; return SampleState::Unavailable; }
         if (before != verified_) {
             std::array<unsigned char,132*24> rest{};
-            if (!Read(before.rest, rest) || Hash(rest.data(), rest.size()) != restHash ||
-                !HexEqual(before.model + 0x1f0, functionMap)) return false;
+            if (!Read(before.rest, rest)) return SampleState::Unavailable;
+            if (Hash(rest.data(), rest.size()) != restHash ||
+                !HexEqual(before.model + 0x1f0, functionMap)) return SampleState::Unsupported;
             verified_ = before;
         }
         std::array<unsigned char,180> context{}, contextAfter{};
         Motion motionBefore{}, motionAfter{};
         std::array<unsigned char,132*192> records{};
-        if (!HexEqual(before.map, functionMap) || !Read(before.actor + 0xfbc, context) ||
-            std::memcmp(context.data(), appearance, 9) || std::memcmp(context.data()+0x8c, appearance+9, 21) ||
-            !motion(before, motionBefore) || !Read(before.array, records) || !motion(before, motionAfter) ||
-            motionBefore != motionAfter || !Read(before.actor + 0xfbc, contextAfter) || context != contextAfter ||
-            !links(after) || before != after) return false;
+        if (!HexEqual(before.map, functionMap)) return SampleState::Unsupported;
+        if (!Read(before.actor + 0xfbc, context)) return SampleState::Unavailable;
+        if (std::memcmp(context.data(), appearance, 9) || std::memcmp(context.data()+0x8c, appearance+9, 21))
+            return SampleState::Unsupported;
+        if (!motion(before, motionBefore) || !Read(before.array, records) || !motion(before, motionAfter) ||
+            motionBefore != motionAfter || !Read(before.actor + 0xfbc, contextAfter)) return SampleState::Unavailable;
+        if (context != contextAfter) return SampleState::InvalidIdentity;
+        if (!links(after)) return SampleState::Unavailable;
+        if (before != after) return SampleState::InvalidIdentity;
         Pose pose{};
         for (size_t i = 0; i < pose.size(); ++i) {
             const auto& bone = bones[i];
             const auto* record = records.data() + bone.index*192;
             uint32_t function{};
             std::memcpy(&function, record+0xa0, sizeof(function));
-            if (function != bone.function || record[0xa4] != bone.parent) return false;
+            if (function != bone.function || record[0xa4] != bone.parent) return SampleState::Unsupported;
             std::memcpy(pose[i].data(), record+0x70, sizeof(pose[i]));
         }
         player = before.selection.player;
-        return measure(pose, score);
+        return measure(pose, score) ? SampleState::Valid : SampleState::Unavailable;
     }
 };
 }
