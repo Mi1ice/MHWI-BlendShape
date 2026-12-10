@@ -11,14 +11,11 @@
 #include "../include/equipment_api.h"
 #include "../src/equipment_preview.h"
 #include "../src/mesh_upload.h"
-#include "../src/model_bone_range.h"
 #include "../src/observer_log.h"
 
 namespace {
 std::atomic<bool> equipment_reader_ready{true}, runtime_ready{true};
 #include "../src/equipped_meshes.inc"
-#include "../src/weight_override.inc"
-unsigned long long frame = 0;
 std::mutex state_mutex;
 mhwi::equipment::EquippedSlotCatalogue catalogue;
 struct Pair { unsigned part; };

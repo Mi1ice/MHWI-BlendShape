@@ -3,34 +3,43 @@
 #include "../View.hpp"
 
 namespace {
-uint64_t accepted_selection{};
-std::vector<MHWI_EquipmentWrite> automatic_requests;
-bool matchingSkin = true;
-int query_evidence(uint64_t selection, uint32_t mesh, MHWI_MeshEvidence* out) {
-    if (selection != accepted_selection || mesh != 2) return 0;
-    *out = {48, 2, 189000, 96 * 24, 512, {}, {}, {}};
-    auto digest = [](uint8_t (&outBytes)[32], std::string_view hex) {
-        const std::string_view digits = "0123456789abcdef";
-        for (size_t i = 0; i < sizeof(outBytes); ++i)
-            outBytes[i] = static_cast<uint8_t>(16 * digits.find(hex[2*i]) + digits.find(hex[2*i+1]));
-    };
-    digest(out->vertices, "70ec1d41b853d7cb7f851ed7ab67cf44814faeb6912e15b2c752e3bec55ff6da");
-    digest(out->bones, "94b9e31c42eb4787dec7d53562a96d8f3ec70ed20c58d5578059739f1dc4414b");
-    digest(out->mapping, "8df48d5c4234299b432fda9cefc53f40997cb7980fc5c15e2329920ecd22e984");
-    if (!matchingSkin) out->vertices[0] ^= 1;
-    return 1;
+std::vector<MHWI_EquipmentWrite> acceptedWrites;
+uint64_t rejectHandle{}, incompleteHandle{};
+uint32_t rejectMesh{};
+unsigned reads{};
+const char* reEquipModel{};
+
+int write_weights(const MHWI_EquipmentWrite* writes, uint32_t count, uint32_t* failedPart) {
+    if (reEquipModel) {
+        equip(0x560000, reEquipModel, {1, 0, 0, 0, 0, 0, 1}, MHWI_WAIST);
+        reEquipModel = nullptr;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        if (writes[i].handle == rejectHandle && writes[i].mesh == rejectMesh) {
+            if (failedPart) *failedPart = MHWI_WAIST;
+            return MHWI_GROUP_REJECTED;
+        }
+    }
+    const int result = MHWI_SetEquipmentKeys(writes, count, failedPart);
+    if (result == MHWI_GROUP_ACCEPTED) acceptedWrites.assign(writes, writes + count);
+    return result;
 }
 
-int accept_override(uint64_t evidence, uintptr_t source, const MHWI_EquipmentWrite* writes,
-                    uint32_t count, uint8_t* accepted) {
-    automatic_requests.clear();
-    for (uint32_t i = 0; i < count; ++i) {
-        accepted[i] = evidence == 48 && source == player && writes[i].handle == accepted_selection && writes[i].mesh == 2;
-        if (accepted[i]) automatic_requests.push_back(writes[i]);
-    }
-    return 1;
+int read_weight(uint64_t handle, uint32_t mesh, uint32_t key, float* weight) {
+    ++reads;
+    return MHWI_GetEquipmentKeyWeight(handle, mesh, key, weight);
+}
+
+int read_mesh(uint64_t handle, uint32_t mesh, uint32_t* count) {
+    return handle != incompleteHandle && MHWI_EquipmentMesh(handle, mesh, count);
+}
+
+void expect_weight(uint64_t handle, uint32_t mesh, uint32_t key, float expected) {
+    float value{};
+    assert(MHWI_GetEquipmentKeyWeight(handle, mesh, key, &value) && value == expected);
 }
 }
+
 
 int wmain(int argc, wchar_t** argv) {
     assert(argc == 3); // packed index, fresh working directory
@@ -89,18 +98,19 @@ int wmain(int argc, wchar_t** argv) {
     assert(preview.read(0, weight) && weight == 0);
     assert(preview.read(1, weight) && weight == .8f);
     using facial_expression::SampleState;
-    facial_expression::Expressions eyes;
-    const facial_expression::ExpressionKey unsupported{MHWI_WAIST, 1, model, "加宽"};
+    using facial_expression::mouthChannel;
+    facial_expression::Expressions expressions;
+    auto api = preview.api;
+    api.weight = read_weight;
+    api.write = write_weights;
+    api.mesh = read_mesh;
     uint64_t now = 1000;
-    eyes.enable(true);
-    eyes.select(unsupported, 0, true);
-    eyes.sample(SampleState::Valid, {.25f,.8f}, player, now);
-    assert(preview.api.evidence && preview.api.overrideWeights);
-    eyes.apply(preview.api, now);
-    assert(!eyes.controlledWeight(waist.generation, 1, 1, weight));
-    assert(preview.read(1, weight) && weight == .8f);
+    const auto tick = [&] { expressions.apply(api, now++); };
+    const auto eye_sample = [&](float left, float right) {
+        expressions.sample(SampleState::Valid, {left, right}, player, now);
+    };
 
-    const std::string headModel(facial_expression::auditedModel);
+    const std::string headModel("pl/f_equip/pl004_0000/helm/mod/f_helm004_0000.mod3");
     equip(0x710000, headModel.c_str(), {1,1,1,1}, MHWI_HEAD);
     MHWI_EquipmentInfo head{};
     assert(MHWI_EquipmentAt(MHWI_HEAD, &head));
@@ -112,63 +122,136 @@ int wmain(int argc, wchar_t** argv) {
     headPreview.data.keys[1].name = "left";
     headPreview.data.keys[2].name = "right";
     headPreview.weights = {.25f, .1f, .2f};
+    const facial_expression::ExpressionKey waistKey{MHWI_WAIST, 1, model, "加宽"};
+    const facial_expression::ExpressionKey waistFirst{MHWI_WAIST, 0, model, "眉"};
+    const facial_expression::ExpressionKey bodyKey{MHWI_BODY, 0, bodyModel, "眉"};
     const facial_expression::ExpressionKey mouth{MHWI_HEAD, 2, headModel, "mouth"};
     const facial_expression::ExpressionKey lid{MHWI_HEAD, 2, headModel, "left"};
     const facial_expression::ExpressionKey right{MHWI_HEAD, 2, headModel, "right"};
-    eyes.enableMouth(true);
-    eyes.select(lid, 0, true);
-    eyes.select(right, 1, true);
-    eyes.select(lid, 1, true);
-    eyes.select(mouth, facial_expression::mouthChannel, true);
-    eyes.select(lid, facial_expression::mouthChannel, true);
+    const auto waistWear = api.wear(waist.generation);
+    const auto headWear = api.wear(head.generation);
+    assert(MHWI_SetEquipmentKey(waist.generation, 1, 1, .25f));
+    assert(MHWI_SetEquipmentKey(waist.generation, 0, 0, .125f));
+    assert(MHWI_SetEquipmentKey(body.generation, 0, 0, .4f));
 
-    auto api = preview.api;
-    api.evidence = query_evidence;
-    api.overrideWeights = accept_override;
-    accepted_selection = head.generation;
-    auto tick = [&] { eyes.apply(api, now); };
-    eyes.mouthPlayer = player;
-    eyes.sampleMouth(SampleState::Valid);
-    eyes.mouthScore.opening = .6;
+    expressions.enable(true);
+    expressions.enableMouth(true);
+    expressions.select(waistKey, 0, true);
+    expressions.select(waistFirst, 0, true);
+    expressions.select(bodyKey, mouthChannel, true);
+    expressions.select(mouth, mouthChannel, true);
+    expressions.select(lid, 0, true);
+    expressions.select(right, 1, true);
+    expressions.select(lid, 1, true);
+    eye_sample(.8f, .6f);
+    expressions.mouthPlayer = player;
+    expressions.sampleMouth(SampleState::Valid);
+    expressions.mouthScore.opening = .75;
     tick();
-    assert(eyes.bindings.size() == 4 && automatic_requests.size() == 3);
-    assert(eyes.controlledWeight(head.generation, 2, 0, weight) && weight == .6f);
-    assert(eyes.controlledWeight(head.generation, 2, 1, weight) && weight == .25f);
-    assert(eyes.controlledWeight(head.generation, 2, 2, weight) && weight == .8f);
-    eyes.mouthScore.opening = 0;
+    assert(acceptedWrites.size() == 6 && expressions.bindings.size() == 6 && reads == 6);
+    expect_weight(waist.generation, 0, 0, .8f);
+    expect_weight(waist.generation, 1, 1, .8f);
+    expect_weight(head.generation, 2, 1, .8f);
+    expect_weight(head.generation, 2, 2, .6f);
+    expect_weight(head.generation, 2, 0, .75f);
+    expect_weight(body.generation, 0, 0, .75f);
+    assert(expressions.controls(waistWear, 1, waistKey.name));
+    expressions.mouthScore.opening = 0;
     tick();
-    assert(eyes.controlledWeight(head.generation, 2, 0, weight) && weight == 0);
-    matchingSkin = false;
-    tick();
-    assert(automatic_requests.empty() && !eyes.controlledWeight(head.generation, 2, 2, weight));
-    matchingSkin = true;
+    assert(reads == 6 && expressions.controls(headWear, 2, mouth.name));
+    expect_weight(head.generation, 2, 0, 0);
+    expect_weight(body.generation, 0, 0, 0);
 
-    eyes.sampleMouth(SampleState::InvalidIdentity);
+    expressions.sampleMouth(SampleState::InvalidIdentity);
     tick();
-    assert(automatic_requests.size() == 2 && !eyes.controlledWeight(head.generation, 2, 0, weight));
-    now += 40;
-    eyes.sample(SampleState::Phase, {}, player, now);
+    expect_weight(head.generation, 2, 0, .25f);
+    expect_weight(body.generation, 0, 0, .4f);
+    expect_weight(waist.generation, 1, 1, .8f);
+    assert(!expressions.controls(headWear, 2, mouth.name));
+    assert(MHWI_SetEquipmentKey(head.generation, 2, 0, .45f));
+    expressions.mouthScore.opening = .75;
+    expressions.sampleMouth(SampleState::Valid);
     tick();
-    assert(eyes.controlledWeight(head.generation, 2, 2, weight) && weight == .8f);
-    eyes.sample(SampleState::Phase, {}, player, ++now);
+    expect_weight(head.generation, 2, 0, .75f);
+    assert(reads == 8);
+    expressions.select(mouth, mouthChannel, false);
     tick();
-    assert(automatic_requests.empty() && !eyes.controlledWeight(head.generation, 2, 2, weight));
-    equip(0x720000, headModel.c_str(), {1,1,1,1}, MHWI_HEAD);
-    std::swap(headPreview.data.keys[1], headPreview.data.keys[2]);
-    assert(MHWI_EquipmentAt(MHWI_HEAD, &head));
-    accepted_selection = head.generation;
-    eyes.sample(SampleState::Valid, {.25f,.8f}, player, ++now);
+    expect_weight(head.generation, 2, 0, .45f);
+    assert(!expressions.controls(headWear, 2, mouth.name));
+    expect_weight(body.generation, 0, 0, .75f);
+    expressions.enableMouth(false);
     tick();
-    assert(automatic_requests.empty()); // Cached selection is stale.
-    now += 101;
+    expect_weight(body.generation, 0, 0, .4f);
+    std::puts("PASS one batch across three slots, two waist meshes and multiple keys per channel; zero, invalid signal, editing and re-acquisition");
+
+    eye_sample(.35f, .6f);
     tick();
-    assert(eyes.controlledWeight(head.generation, 2, 1, weight) && weight == .8f);
-    assert(eyes.controlledWeight(head.generation, 2, 2, weight) && weight == .25f);
-    eyes.enable(false);
+    now += 39;
+    expressions.sample(SampleState::Phase, {}, player, now);
     tick();
-    assert(automatic_requests.empty() && !eyes.controlledWeight(head.generation, 2, 1, weight));
-    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .8f);
-    std::puts("PASS expression binding: three channels, valid zero, altered skin, stale selection, phase hold, loss and release");
+    expect_weight(waist.generation, 1, 1, .35f);
+    rejectHandle = waist.generation;
+    rejectMesh = 1;
+    expressions.sample(SampleState::Phase, {}, player, now);
+    tick();
+    expect_weight(waist.generation, 1, 1, .35f);
+    expect_weight(waist.generation, 0, 0, .125f);
+    expect_weight(head.generation, 2, 1, .1f);
+    expect_weight(head.generation, 2, 2, .2f);
+    assert(expressions.controls(waistWear, 1, waistKey.name));
+    assert(!expressions.controls(waistWear, 0, waistFirst.name));
+
+    // The failed restore survives a same-wear reload that retains the last auto value by name.
+    fixture("2\n\"加宽\" all 6 0 0\nend\n\"收紧\" all -1 0 0\nend\n");
+    assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation, 1) == MHWI_PREVIEW_LOADED);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && api.wear(waist.generation) == waistWear);
+    expect_weight(waist.generation, 1, 0, .35f);
+    rejectHandle = 0;
+    incompleteHandle = waist.generation;
+    tick();
+    expect_weight(waist.generation, 1, 0, .35f);
+    assert(expressions.controls(waistWear, 1, waistKey.name));
+    incompleteHandle = 0;
+    now += 100;
+    tick();
+    expect_weight(waist.generation, 1, 0, .25f);
+    expect_weight(waist.generation, 1, 1, 0);
+    assert(!expressions.controls(waistWear, 1, waistKey.name));
+
+    // Change the wear between collecting this batch and entering the Runtime API.
+    eye_sample(.6f, .9f);
+    tick();
+    reEquipModel = model;
+    eye_sample(.7f, .95f);
+    tick();
+    expect_weight(head.generation, 2, 1, .7f);
+    expect_weight(head.generation, 2, 2, .95f);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && api.wear(waist.generation) != waistWear);
+    expect_weight(waist.generation, 1, 0, 0);
+    assert(!expressions.controls(api.wear(waist.generation), 1, waistKey.name));
+    assert(MHWI_SetEquipmentKey(waist.generation, 1, 0, .45f));
+    tick();
+    expect_weight(waist.generation, 1, 0, .7f);
+    expressions.enable(false);
+    tick();
+    expect_weight(waist.generation, 1, 0, .45f);
+    expect_weight(head.generation, 2, 1, .1f);
+    assert(!expressions.hasControl());
+
+    // Removing a key on reload ends its ownership even if restoration was pending.
+    expressions.enable(true);
+    eye_sample(.9f, .8f);
+    tick();
+    assert(expressions.controls(api.wear(waist.generation), 1, waistKey.name));
+    fixture("1\n\"收紧\" all -1 0 0\nend\n");
+    assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation, 1) == MHWI_PREVIEW_LOADED);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
+    expressions.enable(false);
+    tick();
+    expect_weight(waist.generation, 1, 0, 0);
+    assert(!expressions.hasControl());
+    std::puts("PASS isolated restore retry, same-wear named reload, stale batch recovery, changed wear, removed key and controlled stop");
+
     fixture("2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n");
     assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation,1) == MHWI_PREVIEW_LOADED);
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && preview.select(waist.generation, 1));

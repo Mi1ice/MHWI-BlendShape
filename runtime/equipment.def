@@ -9,5 +9,3 @@ EXPORTS
     MHWI_ReloadEquipmentPreviewChecked  @15
     MHWI_SetEquipmentKey                @18
     MHWI_SetEquipmentKeys               @19
-    MHWI_GetEquipmentMeshEvidence       @21
-    MHWI_SetEquipmentWeightOverride     @22

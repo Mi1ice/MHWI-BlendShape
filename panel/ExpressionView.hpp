@@ -9,7 +9,7 @@ inline constexpr const char* expressionNames[]{"左眼睑", "右眼睑", "张嘴
 
 inline void expressionChoice(facial_expression::Expressions& state, const facial_expression::ExpressionKey& key, unsigned channel) {
     const auto binding = state.find(key);
-    bool selected = binding != state.bindings.end();
+    bool selected = binding != state.bindings.end() && binding->selected;
     const bool other = selected && binding->channel != channel;
     ImGui::BeginDisabled(other);
     ImGui::PushID(key.name.c_str());
@@ -25,7 +25,7 @@ inline void expressionCombo(facial_expression::Expressions& state, const panel::
     size_t count = 0;
     std::string label = "未选择";
     for (const auto& b : state.bindings) {
-        if (b.channel == channel) { ++count; label = b.target.name; }
+        if (b.selected && b.channel == channel) { ++count; label = b.target.name; }
     }
     if (count > 1) label = "已选 " + std::to_string(count) + " 项";
     ImGui::SetNextItemWidth(-1);
@@ -68,7 +68,7 @@ inline void expressionCombo(facial_expression::Expressions& state, const panel::
     // Remembered keys may be absent after a gear change; they can still be removed.
     std::vector<facial_expression::ExpressionKey> missing;
     for (const auto& b : state.bindings) {
-        if (b.channel != channel) continue;
+        if (!b.selected || b.channel != channel) continue;
         const auto& k = b.target;
         if (!matches(k.name)) continue;
         const auto& s = state.slots[k.part];
@@ -90,7 +90,7 @@ inline void expressionCombo(facial_expression::Expressions& state, const panel::
 }
 
 inline void expressionPage(facial_expression::Expressions& state, const panel::EquipmentApi* api) {
-    const bool automaticAvailable = api && api->evidence && api->overrideWeights;
+    const bool automaticAvailable = api != nullptr;
     ImGui::BeginDisabled(!automaticAvailable);
     bool enabled = state.enabled;
     if (ImGui::Checkbox("启用自动表情", &enabled)) state.enable(enabled);
@@ -125,8 +125,10 @@ inline void expressionPage(facial_expression::Expressions& state, const panel::E
     if ((state.enabled && !state.valid) || (state.mouthEnabled && !state.mouthValid))
         ImGui::TextDisabled("部分启用的原生姿态当前不可用。");
     if (std::any_of(state.bindings.begin(), state.bindings.end(), [&](const auto& b) {
-        return state.channelReady(b.channel) && b.applied < 0;
-    })) ImGui::TextDisabled("部分绑定未获网格准入，保留手动权重。");
+        return b.selected && state.channelReady(b.channel) && !b.original;
+    })) ImGui::TextDisabled("部分绑定尚未控制。");
+    if (std::any_of(state.bindings.begin(), state.bindings.end(), [](const auto& b) { return b.restoring; }))
+        ImGui::TextDisabled("正在恢复原权重。");
     ImGui::EndDisabled();
     if (!automaticAvailable) ImGui::TextDisabled("等待支持自动表情的装备形态键运行时。");
 }

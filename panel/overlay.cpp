@@ -123,7 +123,10 @@ struct State {
     std::atomic<const char*> bindingRoute="none";std::atomic_uint64_t creations=0,unmatchedPresents=0;
     std::atomic<const char*> error="none";std::atomic_bool resizing=false;
     std::atomic_uint64_t presents=0,drawn=0,busy=0,resizes=0;
-    void Disable(const char* reason){error=reason;input.available=false;input.RequestClose();}
+    void Disable(const char* reason) {
+        error=reason;input.available=false;input.RequestClose();
+        renderer.view.expressions.notify();
+    }
 };
 State* state=nullptr;
 
@@ -268,8 +271,9 @@ void RunExpressions() {
         if ((eyes.enabled || eyes.mouthEnabled) && !view.connected)
             view.connected = view.preview.api.connect(GetModuleHandleW(L"MHWI-BlendShape.dll"));
         if (view.connected) eyes.apply(view.preview.api, GetTickCount64());
-        delay = (eyes.enabled || eyes.mouthEnabled || eyes.submitted) ? 8 : INFINITE;
-        if (!state->input.available && !eyes.submitted) return;
+        const bool hasControl = eyes.hasControl();
+        delay = (eyes.enabled || eyes.mouthEnabled || hasControl) ? 8 : INFINITE;
+        if (!state->input.available && !hasControl) return;
     }
 }
 DWORD WINAPI Worker(void* value){

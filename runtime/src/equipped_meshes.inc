@@ -11,9 +11,7 @@ struct SampledRecord {
     uint64_t wear, revision;
     std::vector<float> weights;
     bool requested;
-    uint64_t override_epoch{};
 };
-// Group fallback may only copy manual samples. Temporary overrides live separately.
 std::map<DrawTarget, SampledRecord> frame_records;
 const mhwi::equipment::EquippedSlotCatalogue& equipment_catalogue(unsigned part);
 

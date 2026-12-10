@@ -375,44 +375,6 @@ int main(int argc,char** argv) {
             }
             batch(targets, {values}, 0, 1);
         }
-        // Model proof is supplied by the fixture. Record and submit through the actual GPU path.
-        std::array<unsigned char, 0xc8> model_header{};
-        const auto put_field = [&](size_t offset, auto value) {
-            std::memcpy(model_header.data() + offset, &value, sizeof(value));
-        };
-        const auto address = reinterpret_cast<uintptr_t>(model_header.data());
-        put_field(0xa8, address);
-        put_field(0xb0, uint32_t{1});
-        put_field(0xb8, address);
-        put_field(0xc0, address + 0x60 + 64);
-        assert(!equipment_reader_ready.load());
-        catalogue.snapshot.model = address;
-        const auto handle = equipment_selection(MHWI_BODY);
-        MHWI_MeshEvidence evidence{};
-        assert(!MHWI_GetEquipmentMeshEvidence(handle, 0, &evidence));
-        evidence.id = 1;
-        weight_override.proof = {evidence, catalogue.generation, 0, frame, {address,1},
-            {mhwi::MeshBinding{model.vb.proof, model.vb.proof->generation},
-             mhwi::MeshBinding{model.ib.proof, model.ib.proof->generation}}};
-        const MHWI_EquipmentWrite override_value{handle, 0, 0, .8f};
-        uint8_t accepted{};
-        write(targets, {{.25f,0.f}});
-        assert(MHWI_SetEquipmentWeightOverride(evidence.id, catalogue.snapshot.player, &override_value, 1, &accepted) && accepted);
-        next_frame();
-        batch(targets, {{.8f,0.f}}, 0, 1);
-        {
-            Commands commands;
-            auto depth = record(commands, target, mhwi::EquipmentDrawPass::depth, {0.f,0.f}, false, false);
-            auto color = record(commands, target, mhwi::EquipmentDrawPass::color, {0.f,0.f}, false, false);
-            assert(lists[commands.list.Get()].candidates.back().weight->override_epoch == weight_override.epoch);
-            assert(MHWI_SetEquipmentWeightOverride(0, 0, nullptr, 0, nullptr));
-            commands.execute();
-            depth.check();
-            color.check();
-        }
-        next_frame();
-        batch(targets, {{.25f,0.f}}, 0, 1);
-        std::cout << "PASS post-recording override release: native fallback and next-frame manual weight .25\n";
         std::cout << "PASS generic body: " << target.g.vertices
                   << " vertices, dual weights and independent zero, depth/color stream output\n";
         return 0;

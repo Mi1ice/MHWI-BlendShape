@@ -2,7 +2,7 @@
 
 ## 目前待进行的事项
 
-Rearrange-001 已验收关闭，文档已记录模块边界和覆盖契约。自动表情下一项计划为 FE-002，目前尚未开始，详见下表。
+Rearrange-001 与 FE-002 已验收关闭。自动表情已解除模型白名单限制，并恢复跨网格控制。
 
 ## 开发与跟踪事项
 
@@ -34,7 +34,8 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
-| 待定 | Open | **FE-002 · 通用自动表情准入。** 计划以目标网格实际有效蒙皮的分类替代当前白名单。Facial Expression 判断驱动模式和表情资格，Runtime 按需提供通用事实证据。 | 尚未开始。实施时核对顶点权重、骨索引、骨骼映射、相关父链与骨骼职责，保持同一网格的骨骼表情与自动形态键互斥。 |
+| — | Closed | **FE-002 · 执行机制简化与多网格控制恢复。** Kaguya 与 Lazuli 实机验收通过，覆盖跨部位批量、原权重恢复、重载和换装。 [实机验收](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002-multi-target.md#实机验收) | 2026-12-11 验收关闭。 |
+| — | Deferred | **目标网格有效蒙皮分类。** 研究保留实际解码条件、骨骼映射、职责和父链判定。同网格的骨骼表情与自动形态键表情须互斥。 [调查](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002.md) | 出现原生局部面部骨骼影响的装备目标及实际使用需求时，复核支持边界。 |
 | — | Closed | **Rearrange-001 · 模块迁移与 Runtime 通用性。** 表情职责迁入 `facial_expression/`（`1ea7b28`），Runtime 提供网格证据和临时覆盖（`27ec42a`）。独立客户端已在腕部普通键验证覆盖、撤销与到期恢复。 [最终验收](../MHWI-BlendShapeResearch/docs/task/Rearrange-001.md#最终验收与关闭记录) | 2026-12-10 验收关闭。 |
 | P1 | Closed | **FE-001 · 最小张嘴实验。** 已验证女性原生脸驱动 Kaguya 张嘴形态键，并完成正式迁移和实机验收。 [关闭记录](../MHWI-BlendShapeResearch/docs/task/FacialExpression/FE-001.md#关闭记录) | 已完成。 |
 | P1 | Closed | **基于解包资源与旧实现的前期调查。** 已梳理原生姿态、几何测量和表情映射的逻辑职责，并确定同网格驱动互斥原则。 [架构与决策](../MHWI-BlendShapeResearch/docs/report/Native-Facial-Animation/NFA-008-decision.md) | 已完成。 |

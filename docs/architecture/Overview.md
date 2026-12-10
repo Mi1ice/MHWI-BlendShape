@@ -4,20 +4,20 @@
 
 | 模块 | 接收什么 | 负责什么 |
 | --- | --- | --- |
-| Runtime（`MHWI-BlendShape.dll`） | 当前穿戴、形态键文件、装备 C API 请求和实际绘制 | 枚举 LOD 0 网格与键，保存基础权重，按请求观察当前网格并提供内容证据。分别保存基础帧样本和应用临时覆盖的绘制样本，在绘制录制与提交时复核资源和归属。 |
-| Facial Expression（`facial_expression/`） | 原生脸姿态、用户绑定意图、当前装备目录及网格证据 | 计算几何特征和语义强度，按目标实际蒙皮的审计结果判断表情驱动资格，解析绑定并提交或释放覆盖。 |
-| Panel（`MHWI-BlendShape-Panel.dll`） | 用户操作、装备 API 及表情会话状态 | 管理 UI、线程、事件和运行时连接。手动页读写基础权重；自动页设置开关和绑定，显示源信号及已接受的目标权重。 |
+| Runtime（`MHWI-BlendShape.dll`） | 当前穿戴、形态键文件、装备 C API 请求和实际绘制 | 枚举 LOD 0 网格与键，核验执行目标，保存统一的请求权重。在绘制录制与提交时复核资源和归属，并执行形变。 |
+| Facial Expression（`facial_expression/`） | 原生脸姿态、用户绑定意图和当前装备目录 | 计算表情信号及映射权重，解析显式绑定，接管和恢复各目标键。 |
+| Panel（`MHWI-BlendShape-Panel.dll`） | 用户操作、装备 API 及表情会话状态 | 管理 UI、线程、事件和运行时连接。手动页读写请求权重并锁定自动控制中的键。自动页管理绑定和开关，显示信号与控制状态。 |
 
 ## 调用方向
 
 Panel 的手动预览直接调用装备 C API。自动路径从 Panel 宿主进入 Facial Expression，再通过同一套装备客户端按名称解析 Runtime 导出。当前共享的客户端头文件位于 Panel 目录，表情计算可以独立于 ImGui 使用。Runtime 只依赖自身代码；其他 MOD 可以直接使用其通用接口。 [装备客户端](../../panel/EquipmentClient.hpp) · [Panel 宿主](../../panel/overlay.cpp) · [装备 C API](../API.md)
 
-## 网格证据与业务资格
+## 显式绑定
 
-Runtime 证明某份内容来自当前穿戴和实际上传的网格，并据此校验覆盖请求。Facial Expression 用这份证据匹配已完成蒙皮审计的目标。同路径、同键名但带有效下颌蒙皮的目标，自动表情必须拒绝；独立客户端仍可对其申请通用覆盖。腕部普通键也可走同一接口。表情骨职责、标定、键名与模型白名单归 Facial Expression。 [表情架构](FacialExpression.md) · [目标资格实现](../../facial_expression/TargetEligibility.hpp)
+Facial Expression 用选择句柄与键名解析跨网格、跨部位的显式绑定，通过 Runtime 的通用批量接口提交，并按穿戴身份记录接管前的权重。目标支持边界与未来的蒙皮分类见技术规范。 [表情架构](FacialExpression.md) · [表情技术规范](../standards/FacialExpression.md#116-目标网格的表情驱动模式)
 
 ## 权重与绘制
 
-基础权重是面板或其他客户端通过通用权重接口保存的请求值。“手动调权”指用户在面板中的操作。Runtime 在帧边界生成基础帧样本，多网格组等待时保留上次可用的基础样本。临时覆盖在该样本的副本上替换指定键。撤销或到期后，已录制的过期覆盖在提交核验时回退，后续满足绘制条件的帧使用就绪的基础帧样本。调用被接受、基础权重读回成功和某一帧实际采用该值各有独立的验证点。 [覆盖状态与采样](../../runtime/src/weight_override.inc) · [绘制录制与提交](../../runtime/src/equipment_runtime.cpp)
+请求权重是所有客户端共用的值。Runtime 在帧边界采样。多网格组等待绘制前提时，保留同穿戴同版本的上一帧样本，无可用样本时使用零值。请求接受、权重读回和某一帧实际采用该值各有独立的验证点。 [批量采样](../../runtime/src/equipped_meshes.inc) · [绘制录制与提交](../../runtime/src/equipment_runtime.cpp)
 
 涉及语义、映射或目标驱动模式的变更遵循[表情技术规范](../standards/FacialExpression.md)。当前可用范围与操作见[表情模块说明](../../facial_expression/README.md)和[面板说明](../../panel/README.md)。

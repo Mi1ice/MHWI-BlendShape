@@ -8,13 +8,12 @@
 namespace panel {
 struct EquipmentApi {
     decltype(&MHWI_EquipmentAt) at{};
+    decltype(&MHWI_EquipmentWear) wear{};
     decltype(&MHWI_EquipmentMesh) mesh{};
     decltype(&MHWI_EquipmentMeshStatus) status{};
     decltype(&MHWI_EquipmentKeyName) name{};
     decltype(&MHWI_GetEquipmentKeyWeight) weight{};
     decltype(&MHWI_SetEquipmentKeys) write{};
-    decltype(&MHWI_GetEquipmentMeshEvidence) evidence{};
-    decltype(&MHWI_SetEquipmentWeightOverride) overrideWeights{};
     decltype(&MHWI_ReloadEquipmentPreviewChecked) reload{};
 
     template<class F>
@@ -26,13 +25,8 @@ struct EquipmentApi {
     }
 
     bool connect(HMODULE module) {
-        evidence = nullptr;
-        overrideWeights = nullptr;
-        if (module) {
-            resolve(module, evidence, "MHWI_GetEquipmentMeshEvidence");
-            resolve(module, overrideWeights, "MHWI_SetEquipmentWeightOverride");
-        }
         return module && resolve(module, at, "MHWI_EquipmentAt") &&
+            resolve(module, wear, "MHWI_EquipmentWear") &&
             resolve(module, mesh, "MHWI_EquipmentMesh") &&
             resolve(module, status, "MHWI_EquipmentMeshStatus") &&
             resolve(module, name, "MHWI_EquipmentKeyName") &&

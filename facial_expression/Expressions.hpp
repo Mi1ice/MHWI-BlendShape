@@ -1,10 +1,10 @@
 #pragma once
 #include "../panel/EquipmentClient.hpp"
 #include "mouth/Pose.hpp"
-#include "TargetEligibility.hpp"
 #include "SampleState.hpp"
 #include <algorithm>
 #include <array>
+#include <optional>
 
 namespace facial_expression {
 using panel::EquipmentApi;
@@ -21,16 +21,20 @@ struct ExpressionKey {
 };
 
 struct ExpressionSlot {
-    uint64_t handle{};
+    uint64_t handle{}, wear{};
     std::string model;
     std::vector<std::vector<std::string>> meshes;
+    bool incomplete{};
 };
 
 struct ExpressionBinding {
     ExpressionKey target;
     unsigned channel;
-    uint64_t resolved{};
+    bool selected = true;
+    bool restoring{};
+    uint64_t resolved{}, wear{};
     uint32_t index{};
+    std::optional<float> original;
     float applied = -1;
 };
 
@@ -41,7 +45,7 @@ struct Expressions {
     mouth::Score mouthScore{};
     uintptr_t eyePlayer{}, mouthPlayer{};
     uint64_t lastValid{}, nextScan{};
-    bool enabled{}, valid{}, mouthEnabled{}, mouthValid{}, submitted{};
+    bool enabled{}, valid{}, mouthEnabled{}, mouthValid{};
     SampleState eyeSample{}, mouthSample{};
     HANDLE wake{};
 
@@ -55,6 +59,8 @@ struct Expressions {
         eyePlayer = 0;
         lastValid = 0;
         nextScan = 0;
+        if (!on) for (auto& b : bindings)
+            if (b.channel != mouthChannel && b.original) b.restoring = true;
         notify();
     }
 
@@ -65,6 +71,8 @@ struct Expressions {
         mouthSample = SampleState::Unavailable;
         mouthPlayer = 0;
         nextScan = 0;
+        if (!on) for (auto& b : bindings)
+            if (b.channel == mouthChannel && b.original) b.restoring = true;
         notify();
     }
 
@@ -75,13 +83,17 @@ struct Expressions {
     void select(const ExpressionKey& key, unsigned channel, bool on) {
         auto it = find(key);
         if (on) {
-            if (it != bindings.end()) return;
-            if (channel == mouthChannel)
-                bindings.erase(std::remove_if(bindings.begin(), bindings.end(), [](const auto& b) {
-                    return b.channel == mouthChannel;
-                }), bindings.end());
-            bindings.push_back({key, channel});
-        } else if (it != bindings.end() && it->channel == channel) bindings.erase(it);
+            if (it == bindings.end()) bindings.push_back({key, channel});
+            else if (!it->selected) {
+                it->selected = true;
+                it->channel = channel;
+            }
+        } else if (it != bindings.end() && it->channel == channel) {
+            if (it->original) {
+                it->selected = false;
+                it->restoring = true;
+            } else bindings.erase(it);
+        }
         notify();
     }
 
@@ -93,46 +105,47 @@ struct Expressions {
             auto& slot = slots[part];
             MHWI_EquipmentInfo info{};
             if (!api.at(part, &info) || !info.model_path[0]) { slot = {}; continue; }
-            if (slot.handle == info.generation) continue;
-            ExpressionSlot next{info.generation, info.model_path, {}};
+            if (slot.handle == info.generation && !slot.incomplete) continue;
+            ExpressionSlot next{info.generation, api.wear(info.generation), info.model_path, {}};
+            if (!next.wear) { slot = {}; slot.incomplete = true; continue; }
             for (uint32_t mesh = 0; mesh < info.mesh_count; ++mesh) {
                 std::vector<std::string> names;
                 if (!panel::readEquipmentNames(api, info.generation, mesh, names)) break;
                 next.meshes.push_back(std::move(names));
             }
-            if (next.meshes.size() == info.mesh_count) slot = std::move(next);
-            else slot = {};
+            next.incomplete = next.meshes.size() != info.mesh_count;
+            if (next.incomplete) next.meshes.clear();
+            slot = std::move(next);
         }
     }
 
     bool resolve(ExpressionBinding& b) const {
         const auto& slot = slots[b.target.part];
-        if (!slot.handle || slot.model != b.target.model || b.target.mesh >= slot.meshes.size()) {
-            b.resolved = 0;
+        if (slot.incomplete || !slot.handle || slot.model != b.target.model || b.target.mesh >= slot.meshes.size())
             return false;
-        }
         if (b.resolved == slot.handle) return true;
         const auto& names = slot.meshes[b.target.mesh];
         auto it = std::find(names.begin(), names.end(), b.target.name);
-        if (it == names.end()) { b.resolved = 0; return false; }
+        if (it == names.end()) return false;
         b.resolved = slot.handle;
+        b.wear = slot.wear;
         b.index = static_cast<uint32_t>(it - names.begin());
         b.applied = -1;
         return true;
     }
 
     bool channelReady(unsigned channel) const {
-        return channel == mouthChannel ? mouthEnabled && mouthValid : enabled && valid;
+        return channel == mouthChannel ? mouthEnabled && mouthValid && mouthPlayer : enabled && valid && eyePlayer;
     }
 
-    bool controlledWeight(uint64_t handle, uint32_t mesh, uint32_t key, float& value) const {
-        for (const auto& b : bindings) {
-            if (!channelReady(b.channel) || b.applied < 0 || b.resolved != handle || b.target.mesh != mesh || b.index != key)
-                continue;
-            value = b.applied;
-            return true;
-        }
-        return false;
+    bool controls(uint64_t wear, uint32_t mesh, const std::string& name) const {
+        return std::any_of(bindings.begin(), bindings.end(), [&](const auto& b) {
+            return b.original && b.wear == wear && b.target.mesh == mesh && b.target.name == name;
+        });
+    }
+
+    bool hasControl() const {
+        return std::any_of(bindings.begin(), bindings.end(), [](const auto& b) { return b.original.has_value(); });
     }
 
     void sample(SampleState sampleState, const std::array<float, 2>& pair, uintptr_t sourcePlayer, uint64_t now) {
@@ -153,46 +166,89 @@ struct Expressions {
     }
 
     void apply(const EquipmentApi& api, uint64_t now) {
-        const auto eye = channelReady(0) ? eyePlayer : 0;
-        const auto mouth = channelReady(mouthChannel) ? mouthPlayer : 0;
-        const auto sourcePlayer = eye && mouth && eye != mouth ? 0 : (eye ? eye : mouth);
-        requests.clear();
-        candidates.clear();
-        for (auto& b : bindings) b.applied = -1;
-        uint64_t evidenceId = 0;
-        if (api.evidence && api.overrideWeights && sourcePlayer && !bindings.empty()) {
-            refresh(api, now);
-            const auto& slot = slots[MHWI_HEAD];
-            MHWI_MeshEvidence evidence{};
-            const bool hasTarget = slot.model == auditedModel && std::any_of(bindings.begin(), bindings.end(), [&](const auto& b) {
-                return channelReady(b.channel) && b.target.part == MHWI_HEAD && b.target.model == auditedModel &&
-                    b.target.mesh == auditedMesh;
-            });
-            if (hasTarget && api.evidence(slot.handle, auditedMesh, &evidence) && eligible(evidence))
-                evidenceId = evidence.id;
-            for (auto& b : bindings) {
-                if (!evidenceId || b.target.part != MHWI_HEAD || b.target.mesh != auditedMesh ||
-                    !channelReady(b.channel) || !resolve(b)) continue;
-                const float value = b.channel == mouthChannel ? static_cast<float>(mouthScore.opening) : weights[b.channel];
-                requests.push_back({b.resolved, b.target.mesh, b.index, value});
-                candidates.push_back(&b);
+        if (bindings.empty() || (!enabled && !mouthEnabled && !hasControl())) return;
+        refresh(api, now);
+        const bool sourceConflict = channelReady(0) && channelReady(mouthChannel) && eyePlayer != mouthPlayer;
+        pending.clear();
+        bool changed = false;
+        for (auto& b : bindings) {
+            const auto& slot = slots[b.target.part];
+            const bool driving = b.selected && channelReady(b.channel) && !sourceConflict;
+            if (b.original && !driving) b.restoring = true;
+            // A new selection can be a same-wear reload. Keep the original and resolve the key by name.
+            if (b.original && slot.wear && slot.wear != b.wear) {
+                release(b);
+                changed = true;
             }
+            if (!b.original && !driving) continue;
+            if (!resolve(b)) {
+                changed |= b.resolved != 0;
+                b.resolved = 0;
+                if (!slot.incomplete) release(b);
+                continue;
+            }
+            float original{};
+            if (b.original) original = *b.original;
+            else if (!api.weight(b.resolved, b.target.mesh, b.index, &original)) {
+                nextScan = 0;
+                continue;
+            }
+            const float value = b.restoring ? original :
+                b.channel == mouthChannel ? static_cast<float>(mouthScore.opening) : weights[b.channel];
+            changed |= b.restoring || b.applied != value;
+            pending.push_back({&b, {b.resolved, b.target.mesh, b.index, value}, original});
         }
-        if (requests.empty() && !submitted) return;
-        accepted.resize(requests.size());
-        if (!api.overrideWeights ||
-            !api.overrideWeights(evidenceId, sourcePlayer, requests.data(), static_cast<uint32_t>(requests.size()), accepted.data()))
-            return;
-        submitted = false;
-        for (size_t i = 0; i < accepted.size(); ++i) if (accepted[i]) {
-            candidates[i]->applied = requests[i].weight;
-            submitted = true;
-        }
+        if (changed) submit(api);
+        bindings.erase(std::remove_if(bindings.begin(), bindings.end(), [](const auto& b) {
+            return !b.selected && !b.original;
+        }), bindings.end());
     }
 
 private:
+    struct PendingWrite {
+        ExpressionBinding* binding;
+        MHWI_EquipmentWrite write;
+        float original;
+    };
+    std::vector<PendingWrite> pending;
     std::vector<MHWI_EquipmentWrite> requests;
-    std::vector<ExpressionBinding*> candidates;
-    std::vector<uint8_t> accepted;
+
+    static void release(ExpressionBinding& b) {
+        b.original.reset();
+        b.restoring = false;
+        b.applied = -1;
+    }
+
+    static void accept(const PendingWrite& entry) {
+        auto& b = *entry.binding;
+        if (b.restoring) release(b);
+        else {
+            b.original = entry.original;
+            b.applied = entry.write.weight;
+        }
+    }
+
+    void submit(const EquipmentApi& api) {
+        while (!pending.empty()) {
+            requests.clear();
+            for (const auto& entry : pending) requests.push_back(entry.write);
+            uint32_t failedPart = MHWI_EQUIPMENT_SLOTS;
+            const int result = api.write(requests.data(), static_cast<uint32_t>(requests.size()), &failedPart);
+            if (result == MHWI_GROUP_ACCEPTED) {
+                for (const auto& entry : pending) accept(entry);
+                return;
+            }
+            nextScan = 0;
+            if (failedPart >= slots.size()) return;
+            const auto failed = [&](const auto& entry) { return entry.binding->target.part == failedPart; };
+            if (result == MHWI_GROUP_REJECTED && std::count_if(pending.begin(), pending.end(), failed) > 1) {
+                for (const auto& entry : pending)
+                    if (failed(entry) && api.write(&entry.write, 1, nullptr) == MHWI_GROUP_ACCEPTED) accept(entry);
+            }
+            const auto firstFailed = std::remove_if(pending.begin(), pending.end(), failed);
+            if (firstFailed == pending.end()) return;
+            pending.erase(firstFailed, pending.end());
+        }
+    }
 };
 }

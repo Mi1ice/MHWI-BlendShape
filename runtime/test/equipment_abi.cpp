@@ -17,13 +17,6 @@ static_assert(std::is_same_v<decltype(&MHWI_GetEquipmentKeyWeight), int (*)(uint
 static_assert(std::is_same_v<decltype(&MHWI_ReloadEquipmentPreviewChecked), int (*)(uint64_t, uint32_t)>);
 static_assert(std::is_same_v<decltype(&MHWI_SetEquipmentKey), int (*)(uint64_t, uint32_t, uint32_t, float)>);
 static_assert(std::is_same_v<decltype(&MHWI_SetEquipmentKeys), int (*)(const MHWI_EquipmentWrite*, uint32_t, uint32_t*)>);
-static_assert(std::is_same_v<decltype(&MHWI_GetEquipmentMeshEvidence), int (*)(uint64_t, uint32_t, MHWI_MeshEvidence*)>);
-static_assert(std::is_same_v<decltype(&MHWI_SetEquipmentWeightOverride), int (*)(uint64_t, uintptr_t, const MHWI_EquipmentWrite*, uint32_t, uint8_t*)>);
-static_assert(sizeof(MHWI_MeshEvidence) == 120 && offsetof(MHWI_MeshEvidence, id) == 0 &&
-              offsetof(MHWI_MeshEvidence, record) == 8 && offsetof(MHWI_MeshEvidence, vertex_bytes) == 12 &&
-              offsetof(MHWI_MeshEvidence, bone_bytes) == 16 && offsetof(MHWI_MeshEvidence, mapping_bytes) == 20 &&
-              offsetof(MHWI_MeshEvidence, vertices) == 24 && offsetof(MHWI_MeshEvidence, bones) == 56 &&
-              offsetof(MHWI_MeshEvidence, mapping) == 88);
 
 static_assert(sizeof(MHWI_EquipmentInfo) == 112 && offsetof(MHWI_EquipmentInfo, generation) == 0 &&
               offsetof(MHWI_EquipmentInfo, mesh_count) == 8 && offsetof(MHWI_EquipmentInfo, model_path) == 12);
@@ -47,13 +40,13 @@ int wmain(int argc, wchar_t** argv) {
         {5, "MHWI_EquipmentAt"}, {6, "MHWI_EquipmentFileError"}, {7, "MHWI_EquipmentKeyName"},
         {8, "MHWI_EquipmentMesh"}, {9, "MHWI_EquipmentMeshStatus"}, {10, "MHWI_EquipmentWear"},
         {12, "MHWI_GetEquipmentKeyWeight"}, {15, "MHWI_ReloadEquipmentPreviewChecked"},
-        {18, "MHWI_SetEquipmentKey"}, {19, "MHWI_SetEquipmentKeys"},
-        {21, "MHWI_GetEquipmentMeshEvidence"}, {22, "MHWI_SetEquipmentWeightOverride"}
+        {18, "MHWI_SetEquipmentKey"}, {19, "MHWI_SetEquipmentKeys"}
     };
     constexpr Export retired[] = {
         {1, "MHWI_ChestKeyName"}, {2, "MHWI_ChestMesh"}, {3, "MHWI_ChestWear"}, {4, "MHWI_CurrentChest"},
         {11, "MHWI_GetChestKeyWeight"}, {13, "MHWI_ReloadChestPreview"}, {14, "MHWI_ReloadChestPreviewChecked"},
-        {16, "MHWI_SetChestKey"}, {17, "MHWI_SetChestKeyChecked"}, {20, "MHWI_SetShapeWeight"}
+        {16, "MHWI_SetChestKey"}, {17, "MHWI_SetChestKeyChecked"}, {20, "MHWI_SetShapeWeight"},
+        {21, "MHWI_GetEquipmentMeshEvidence"}, {22, "MHWI_SetEquipmentWeightOverride"}
     };
     const auto* image = reinterpret_cast<const BYTE*>(dll);
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
@@ -82,5 +75,5 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "Unexpected export count: %lu occupied, %lu named\n", occupied, exports->NumberOfNames);
         return 1;
     }
-    std::puts("PASS equipment ABI: original exports retained, retired exports absent, mesh evidence and weight override at 21 and 22");
+    std::puts("PASS equipment ABI: original exports retained, retired exports absent");
 }

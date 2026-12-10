@@ -20,7 +20,6 @@
 #include "vertex_cbv_bindings.h"
 #include "shape_slots.h"
 #include "draw_predicates.h"
-#include "model_bone_range.h"
 #include "mesh_upload.h"
 #include "equipped_slot.h"
 #define MHWI_BLEND_SHAPE_EXPORTS
@@ -131,7 +130,6 @@ struct WeightPair {
     std::vector<float> record_weights{};
     uint64_t sampled_frame{};
     mhwi::MeshBinding vertex_source{};
-    uint64_t override_epoch{};
     float sampled_weight(size_t key) const {
         return key < record_weights.size() ? record_weights[key] : 0.f;
     }
@@ -217,63 +215,8 @@ UINT64 predicate_offset(unsigned slot, mhwi::EquipmentDrawPass pass) {
 
 mhwi::equipment::EquippedSlotCatalogue catalogue;
 #include "equipped_meshes.inc"
-#include "weight_override.inc"
 std::atomic<bool> equipment_reader_ready{false};
 void refresh_equipment(); // Caller holds state_mutex.
-
-bool observe_mesh_evidence(DrawTarget target, const SampledRecord& record,
-                           const std::array<mhwi::MeshBinding, 2>& mesh, UINT64 constants) {
-    auto& state = weight_override;
-    if (state.target != target || GetTickCount64() > state.watch_until) return false;
-    const auto& slot = equipment_catalogue(target.first);
-    if (slot.generation != record.wear || !draw_belongs_to(constants, slot.snapshot.owner)) return false;
-
-    auto read = [](uintptr_t address, auto& value) { return read_value(address, value); };
-    const auto range = mhwi::equipment::read_model_bone_range(read, slot.snapshot.model);
-    auto& proof = state.proof;
-    if (proof.content.id && proof.wear == record.wear && proof.revision == record.revision &&
-        proof.bones == range && proof.matches(mesh)) {
-        proof.seen = frame;
-        return true;
-    }
-
-    state.invalidate();
-    const auto stream = mesh[0].stream.lock();
-    const auto image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    const auto live = mhwi::equipment::read_equipped_slot(read, image, target.first);
-    uintptr_t wrapper{}, backing{}, type{}, gpu{};
-    using namespace mhwi::equipment;
-    std::array<uint8_t, model_bone_mapping_bytes> mapping{};
-    std::array<uint8_t, 255 * model_bone_record_bytes> bones{};
-    const auto bone_bytes = range.count * model_bone_record_bytes;
-    SIZE_T copied{};
-    if (!stream || !range.count || !(live == slot.snapshot) ||
-        !read(live.source, wrapper) || wrapper != image + 0x354d158 || !read(live.source + 0x60, backing) ||
-        !read(backing, type) || type != image + 0x3539948 || !read(backing + 0x40, gpu) || gpu != stream->address ||
-        !ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(range.records), bones.data(),
-                           bone_bytes, &copied) || copied != bone_bytes ||
-        !read(live.model + 0x1f0, mapping) ||
-        std::any_of(mapping.begin(), mapping.end(), [&](uint8_t index) { return index != 255 && index >= range.count; }) ||
-        !(range == read_model_bone_range(read, live.model)) ||
-        !(live == read_equipped_slot(read, image, target.first))) return false;
-
-    const auto& bytes = stream->record_vertices.at(record.preview->record_draw);
-    if (bytes.empty() || bytes.size() > UINT32_MAX) return false;
-    MHWI_MeshEvidence content{};
-    content.record = record.preview->data.geometry.record;
-    content.vertex_bytes = static_cast<uint32_t>(bytes.size());
-    content.bone_bytes = bone_bytes;
-    content.mapping_bytes = static_cast<uint32_t>(mapping.size());
-    const auto hash = [](const uint8_t* data, uint32_t count, uint8_t (&digest)[32]) {
-        return BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<uint8_t*>(data), count, digest, sizeof(digest)) >= 0;
-    };
-    if (!hash(bytes.data(), content.vertex_bytes, content.vertices) ||
-        !hash(bones.data(), content.bone_bytes, content.bones) ||
-        !hash(mapping.data(), content.mapping_bytes, content.mapping)) return false;
-    content.id = ++state.next_evidence;
-    proof = {content, record.wear, record.revision, frame, range, mesh};
-    return true;
-}
 
 std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDrawPass pass,
                                           DrawTarget target, const std::shared_ptr<mhwi::VerifiedMeshStream>& vertices,
@@ -285,7 +228,7 @@ std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDra
         if (pair && pair->first_pass != pass) {
             // The copied view includes weights, UVs and other attributes from this exact upload.
             if (pair->target != target || pair->sampled_frame != frame || pair->vertex_prefix != prefix ||
-                pair->revision != record.revision || pair->override_epoch != record.override_epoch ||
+                pair->revision != record.revision ||
                 pair->vertex_source.stream.lock() != vertices ||
                 pair->vertex_source.generation != vertices->generation) return {};
             return pair;
@@ -311,7 +254,6 @@ std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDra
     pair->record_weights = record.weights;
     pair->sampled_frame = frame;
     pair->vertex_source = {vertices, vertices->generation};
-    pair->override_epoch = record.override_epoch;
     if (pass != mhwi::EquipmentDrawPass::forward) pending[key] = pair;
     return pair;
 }
@@ -617,11 +559,6 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                         ? pipeline->model_parameter == owner_slot && state.model_parameter == owner_slot
                         : state.model_parameter.value_or(pipeline->model_parameter) == owner_slot ||
                           (!state.model_parameter && pipeline->model_parameter == UINT_MAX && (slot5_depth || leg_depth));
-                    if (owner_layout && pipeline->record_layout &&
-                        observe_mesh_evidence(record_target, *record, record_bindings, std::get<2>(key)) &&
-                        weight_override.sampled && weight_override.sampled->override_epoch == weight_override.epoch &&
-                        weight_override.active(frame, GetTickCount64()))
-                        record = &*weight_override.sampled;
                     if (can_submit_weights && predicates_ready && state.last_queue == target_queue.Get() &&
                         record->requested && pipeline->record_layout && owner_layout && vertices &&
                         state.has_reset && !state.predicated && (state.dsv || pass == mhwi::EquipmentDrawPass::forward)) {
@@ -774,11 +711,6 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
             if (!weight || weight->sampled_frame != frame) continue;
             const auto generation = weight->part ? attachments[weight->part - 1].generation : catalogue.generation;
             if (weight->generation != generation) continue;
-            if (weight->override_epoch && (weight->override_epoch != weight_override.epoch ||
-                !weight_override.active(frame, GetTickCount64()) ||
-                !same_bone_range(equipment_catalogue(weight->part).snapshot.model) ||
-                !weight_override.proof.matches(batch[i].mesh) ||
-                !weight_override.proof.matches(batch[color].mesh))) continue;
             if (!weight->record_weights.empty()) {
                 const auto it = frame_records.find(weight->target);
                 if (it == frame_records.end() || it->second.preview->revision != weight->revision) continue;
@@ -979,8 +911,6 @@ void sample_verified_draws() {
         if (!ambiguous_targets.count(target) && equipment_catalogue(target.first).generation == proof.wear &&
             proof.mesh[0].current() && proof.mesh[1].current()) observed.insert(target);
     sample_equipment_weights(observed);
-    const auto manual = weight_override.target ? frame_records.find(*weight_override.target) : frame_records.end();
-    weight_override.sample(manual == frame_records.end() ? nullptr : &manual->second, frame, GetTickCount64());
     observed_targets.clear();
     ambiguous_targets.clear();
     pending.clear();
@@ -997,7 +927,6 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT fla
             sample_verified_draws();
         } catch (const std::bad_alloc&) {
             frame_records.clear();
-            weight_override.invalidate();
             observed_targets.clear();
             ambiguous_targets.clear();
             pending.clear();

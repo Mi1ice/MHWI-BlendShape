@@ -54,6 +54,7 @@ struct View {
         ImGui::TableHeadersRow();
         ImGui::PushID(reinterpret_cast<const void*>(static_cast<uintptr_t>(preview.handle)));
         ImGui::PushID(static_cast<int>(mesh));
+        const auto wear = preview.api.wear(preview.handle);
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(preview.names.size()));
         while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
@@ -65,7 +66,7 @@ struct View {
             ImGui::TableSetColumnIndex(1);
             float value{};
             if (preview.read(i, value)) {
-                const bool controlled = expressions.controlledWeight(preview.handle, mesh, i, value);
+                const bool controlled = expressions.controls(wear, mesh, preview.names[i]);
                 ImGui::BeginDisabled(controlled);
                 const float width = ImGui::GetContentRegionAvail().x;
                 const float field = ImGui::CalcTextSize("0.0000000").x + 2 * ImGui::GetStyle().FramePadding.x;
