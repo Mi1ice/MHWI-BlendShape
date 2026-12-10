@@ -1,6 +1,6 @@
 # 自动表情模块
 
-本模块随 `MHWI-BlendShape-Panel.dll` 构建。Panel 宿主负责工作线程、唤醒事件和 UI。Runtime 可以单独构建并提供手动形态键。
+本模块随 `MHWI-BlendShape-Panel.dll` 构建。Panel 宿主负责工作线程、唤醒事件和 UI。Runtime 可独立构建和运行，通过通用接口接收外部客户端的权重并执行形变。
 
 | 职责 | 代码 |
 | --- | --- |

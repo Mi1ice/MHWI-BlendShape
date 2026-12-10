@@ -6,9 +6,13 @@
 - `panel/` hosts the in-game ImGui client and builds `facial_expression/` into the Panel DLL. `FaceHairToggle/` is an independently built plugin for hiding the player's base face and hair.
 - `tools/` contains the equipment indexer and shape validator. `examples/` provides a C++ API client and sample `.mhwishape` files. Regression cases live in `runtime/test/`, `panel/test/`, and `tools/test/`. Runtime fixtures are under `runtime/test/fixtures/`.
 
+## Development scope
+
+Deliver the smallest complete change that meets the current requirement and can be verified independently. Use research directions, candidate signals and architecture documents to guide approved work. Reuse existing implementations. Add abstractions, configuration or supported cases when a concrete need calls for them. Record new needs for separate assessment.
+
 ## Architecture and contracts
 
-- Follow the [module boundaries](docs/architecture/Overview.md) when changing dependencies. Keep mesh evidence, manual weights, temporary overrides and draw validation in Runtime. Keep facial semantics, target eligibility and binding policy in Facial Expression.
+- Follow the [module boundaries](docs/architecture/Overview.md) when changing dependencies. Keep mesh evidence, base weights, temporary overrides and draw validation in Runtime. Keep facial semantics, target eligibility and binding policy in Facial Expression.
 - For changes to pose sampling, signal validity, mapping or binding lifetime, follow the [facial expression architecture](docs/architecture/FacialExpression.md) and [semantic and retargeting standard](docs/standards/FacialExpression.md).
 - For changes to a public equipment call, keep the [API contract](docs/API.md), SDK header and export table in sync.
 
@@ -30,4 +34,4 @@ Use four-space indentation and match nearby code. The runtime targets C++17, and
 
 Run `./runtime/test/run-offline.ps1 -Chunk $chunk -Runtime ./build/equipment -Output ./build/test` after building the runtime. Set `$chunk` to an extracted stock asset root containing `pl/`. The script runs standalone C++ tests and Python checks. Set `-Python` to a specific interpreter if needed. Draw checks default to WARP. Add `-Hardware` for an additional hardware draw check. Name new cases after the behavior they cover, such as `equipment_draws.cpp`.
 
-For rendering changes, verify actual in-game draws and confirm that setting weights to zero restores the base geometry. Record the game build, tested DLL hash, equipment, and draw passes.
+For rendering changes, verify actual in-game draws. When all effective weights are zero, check that the original geometry is drawn. After a temporary override is released or expires, check that subsequent valid draws use the applicable base sample, including a non-zero base value. Verify request acceptance, base-weight readback and actual drawing separately. Record the game build, tested DLL hash, equipment, and draw passes.

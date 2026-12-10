@@ -54,17 +54,22 @@ typedef struct MHWI_MeshEvidence {
     uint32_t record, vertex_bytes, bone_bytes, mapping_bytes;
     uint8_t vertices[32], bones[32], mapping[32]; /* SHA-256, raw bytes. */
 } MHWI_MeshEvidence;
-/* Observe one current LOD 0 mesh. Poll while needed. Changing the observed
-   mesh releases the old override. Returns 0 until the requested content
-   and draw ownership can be verified, leaving out untouched. */
+/* One controller manages the observed mesh and override shared by all clients.
+   Poll a loaded LOD 0 mesh with at least one key. The first valid query starts
+   observation even with zero base weights. Switching observed meshes releases
+   the override. Returns 0 with out untouched until content and draw ownership
+   can be verified. */
 MHWI_EQUIPMENT_API int MHWI_GetEquipmentMeshEvidence(uint64_t handle, uint32_t mesh, MHWI_MeshEvidence* out);
-/* Replace the single caller's temporary weights on the verified mesh.
+/* Replace the complete shared override on the verified mesh.
    Only entries matching the evidence and the current local player are accepted.
    accepted, if supplied, receives count bytes. A later valid duplicate wins.
-   Renew within 100 ms. Zero count releases the override without evidence. */
+   Renew weights within 100 ms. Zero weight overrides the base value. Omit a key
+   to release it, or pass zero count to release all keys without evidence.
+   A recorded draw may fall back to original geometry on release. Subsequent
+   valid draws use the next ready base sample. Submitted GPU work is final. */
 MHWI_EQUIPMENT_API int MHWI_SetEquipmentWeightOverride(uint64_t evidence, uintptr_t player,
     const MHWI_EquipmentWrite* writes, uint32_t count, uint8_t* accepted);
-/* Manual weight for this wear. On failure return 0 and leave out untouched. */
+/* Base request weight for this wear, including while an override is active. On failure return 0 and leave out untouched. */
 MHWI_EQUIPMENT_API int MHWI_GetEquipmentKeyWeight(uint64_t handle, uint32_t mesh, uint32_t key, float* out);
 /* Reload the installed file for a loaded LOD 0 ordinal. Returns MHWI_PREVIEW_*.
    On success reacquire this slot's selection and choose keys by name. */

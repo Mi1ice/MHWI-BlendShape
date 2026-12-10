@@ -30,6 +30,8 @@ API 测试面板（`api-test-panel`）支持游戏内手动调权。当前开发
 
 ## 关于性能
 
+**历史 V3 测试基线。** 下列结果来自 V3 装备样本。当前 V4 作品与自动表情组合的性能尚待单独测量。
+
 测试环境为AMD Ryzen 7 9800X3D 8-Core Processor、NVIDIA GeForce RTX 5070 Ti、32GB。游戏 Build 15539686、DX12、无边框 1920×1080、垂直同步关闭、帧率无上限，固定场景、镜头和姿态。测试用mod含 11 份 V3，共 45,851,062 字节。重点目标为头部 LOD 0/2（4,725 顶点、821 键）的 `vrc.v_aa` 及身体 LOD 0/0（18,626 顶点、146 键）的 `Chest2_____胸2_胸元`。
 
 **在测试环境下，运行时对FPS的影响约在15FPS左右。** 具体测试结果如下：
@@ -54,6 +56,8 @@ API 测试面板（`api-test-panel`）支持游戏内手动调权。当前开发
 有关文件头、块目录和形态键编码，见 [V4 文件格式参考](docs/MHWISHAPE-V4.md)。
 
 ## 构建与接入
+
+开发文档 · [总体架构](docs/architecture/Overview.md) · [自动表情架构](docs/architecture/FacialExpression.md) · [表情技术规范](docs/standards/FacialExpression.md) · [装备 API](docs/API.md) · [产品待办](BACKLOG.md)
 
 安装 Visual Studio x64 C++ 工具链和 Windows SDK，在 x64 开发者 PowerShell 中从仓库根目录运行以下命令。
 
