@@ -1,10 +1,11 @@
 #pragma once
-#include "Memory.hpp"
+#include "../native/Memory.hpp"
 #include "AppearanceCalibration.hpp"
 #include <algorithm>
 #include <cmath>
 
 namespace blink {
+using namespace facial_expression::native;
 struct Correction {
     std::array<float,4> reference{},scale{},offset{};
     bool operator==(const Correction&) const = default;

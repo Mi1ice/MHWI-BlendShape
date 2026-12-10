@@ -1,6 +1,7 @@
 #pragma once
 #include "ExpressionView.hpp"
 #include "Style.hpp"
+#include "preview.h"
 #include <array>
 #include <cmath>
 
@@ -18,7 +19,7 @@ inline const char* reloadMessage(int result) {
 
 struct View {
     panel::Preview preview;
-    panel::Expressions expressions;
+    facial_expression::Expressions expressions;
     uint32_t part = MHWI_BODY, mesh = 0;
     bool connected = false;
     const char* notice = "";

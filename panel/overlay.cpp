@@ -11,9 +11,7 @@
 #include "QueueDiscovery.hpp"
 #include "View.hpp"
 #include "PanelLayout.hpp"
-#include "blink/Source.hpp"
-#include "mouth/Source.hpp"
-#include "blink/SupportedImage.hpp"
+#include "../facial_expression/Sampler.hpp"
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -250,9 +248,7 @@ bool Install(HINSTANCE module){
 // The pinned panel worker sleeps until a configuration change while expressions are idle.
 void RunExpressions() {
     const auto image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    blink::Source source(image);
-    mouth::Source mouthSource(image);
-    bool checked = false, supported = false;
+    facial_expression::Sampler sampler(image);
     auto& view = state->renderer.view;
     auto& eyes = view.expressions;
     DWORD delay = INFINITE;
@@ -260,25 +256,15 @@ void RunExpressions() {
         bool checkImage;
         {
             std::scoped_lock lock(state->input.gui);
-            checkImage = (eyes.enabled || eyes.mouthEnabled) && !checked;
+            checkImage = sampler.needsImageCheck(eyes);
         }
-        if (checkImage) {
-            supported = blink::SupportedImage(image);
-            checked = true;
-        }
+        if (checkImage) sampler.checkImage();
         std::scoped_lock lock(state->input.gui);
         if (!state->input.available) {
             eyes.enable(false);
             eyes.enableMouth(false);
         }
-        if (eyes.enabled) {
-            std::array<float, 2> pair{};
-            uintptr_t player{};
-            const auto sample = supported ? source.Capture(pair, player) : blink::Sample::Unsupported;
-            eyes.sample(sample == blink::Sample::Valid, sample == blink::Sample::Phase, pair, player, GetTickCount64());
-        }
-        if (eyes.mouthEnabled)
-            eyes.mouthValid = supported && mouthSource.capture(eyes.mouthScore, eyes.mouthPlayer);
+        sampler.capture(eyes);
         if ((eyes.enabled || eyes.mouthEnabled) && !view.connected)
             view.connected = view.preview.api.connect(GetModuleHandleW(L"MHWI-BlendShape.dll"));
         if (view.connected) eyes.apply(view.preview.api, GetTickCount64());

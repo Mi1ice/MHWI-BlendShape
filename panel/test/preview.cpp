@@ -71,10 +71,10 @@ int wmain(int argc, wchar_t** argv) {
     assert((preview.names == std::vector<std::string>{"收紧", "加宽"}));
     assert(preview.read(0, weight) && weight == 0);
     assert(preview.read(1, weight) && weight == .8f);
-    panel::Expressions eyes;
-    const panel::ExpressionKey mouth{MHWI_WAIST, 0, model, "眉"};
-    const panel::ExpressionKey lid{MHWI_WAIST, 1, model, "收紧"};
-    const panel::ExpressionKey right{MHWI_WAIST, 1, model, "加宽"};
+    facial_expression::Expressions eyes;
+    const facial_expression::ExpressionKey mouth{MHWI_WAIST, 0, model, "眉"};
+    const facial_expression::ExpressionKey lid{MHWI_WAIST, 1, model, "收紧"};
+    const facial_expression::ExpressionKey right{MHWI_WAIST, 1, model, "加宽"};
     uint64_t now = 1000;
     eyes.enable(true);
     eyes.select(lid, 0, true);
@@ -92,8 +92,8 @@ int wmain(int argc, wchar_t** argv) {
     accepted_selection = waist.generation;
     auto tick = [&] { eyes.apply(api, now); };
     eyes.enableMouth(true);
-    eyes.select(mouth, panel::mouthChannel, true);
-    eyes.select(lid, panel::mouthChannel, true);
+    eyes.select(mouth, facial_expression::mouthChannel, true);
+    eyes.select(lid, facial_expression::mouthChannel, true);
     eyes.mouthPlayer = player;
     eyes.mouthValid = true;
     eyes.mouthScore.opening = .6;

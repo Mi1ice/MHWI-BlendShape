@@ -1,10 +1,12 @@
 #pragma once
-#include "preview.h"
+#include "../panel/EquipmentClient.hpp"
 #include "mouth/Pose.hpp"
 #include <algorithm>
 #include <array>
 
-namespace panel {
+namespace facial_expression {
+using panel::EquipmentApi;
+
 constexpr unsigned mouthChannel = 2;
 
 struct ExpressionKey {
@@ -82,8 +84,6 @@ struct Expressions {
     void refresh(const EquipmentApi& api, uint64_t now) {
         if (now < nextScan) return;
         nextScan = now + 100;
-        Preview reader;
-        reader.api = api;
         for (uint32_t part = 0; part < slots.size(); ++part) {
             auto& slot = slots[part];
             MHWI_EquipmentInfo info{};
@@ -91,8 +91,9 @@ struct Expressions {
             if (slot.handle == info.generation) continue;
             ExpressionSlot next{info.generation, info.model_path, {}};
             for (uint32_t mesh = 0; mesh < info.mesh_count; ++mesh) {
-                if (!reader.select(info.generation, mesh)) break;
-                next.meshes.push_back(std::move(reader.names));
+                std::vector<std::string> names;
+                if (!panel::readEquipmentNames(api, info.generation, mesh, names)) break;
+                next.meshes.push_back(std::move(names));
             }
             if (next.meshes.size() == info.mesh_count) slot = std::move(next);
             else slot = {};

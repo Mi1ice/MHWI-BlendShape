@@ -1,5 +1,5 @@
 #pragma once
-#include "Expressions.hpp"
+#include "../facial_expression/Expressions.hpp"
 #include "Style.hpp"
 #include <string_view>
 
@@ -7,7 +7,7 @@ namespace morphgui {
 inline constexpr const char* equipmentParts[]{"身体", "腕部", "腰部", "头部", "腿部"};
 inline constexpr const char* expressionNames[]{"左眼睑", "右眼睑", "张嘴"};
 
-inline void expressionChoice(panel::Expressions& state, const panel::ExpressionKey& key, unsigned channel) {
+inline void expressionChoice(facial_expression::Expressions& state, const facial_expression::ExpressionKey& key, unsigned channel) {
     const auto binding = state.find(key);
     bool selected = binding != state.bindings.end();
     const bool other = selected && binding->channel != channel;
@@ -21,7 +21,7 @@ inline void expressionChoice(panel::Expressions& state, const panel::ExpressionK
     ImGui::EndDisabled();
 }
 
-inline void expressionCombo(panel::Expressions& state, const panel::EquipmentApi* api, unsigned channel) {
+inline void expressionCombo(facial_expression::Expressions& state, const panel::EquipmentApi* api, unsigned channel) {
     size_t count = 0;
     std::string label = "未选择";
     for (const auto& b : state.bindings) {
@@ -66,7 +66,7 @@ inline void expressionCombo(panel::Expressions& state, const panel::EquipmentApi
         }
     }
     // Remembered keys may be absent after a gear change; they can still be removed.
-    std::vector<panel::ExpressionKey> missing;
+    std::vector<facial_expression::ExpressionKey> missing;
     for (const auto& b : state.bindings) {
         if (b.channel != channel) continue;
         const auto& k = b.target;
@@ -89,7 +89,7 @@ inline void expressionCombo(panel::Expressions& state, const panel::EquipmentApi
     ImGui::EndCombo();
 }
 
-inline void expressionPage(panel::Expressions& state, const panel::EquipmentApi* api) {
+inline void expressionPage(facial_expression::Expressions& state, const panel::EquipmentApi* api) {
     const bool automaticAvailable = api && api->automatic;
     ImGui::BeginDisabled(!automaticAvailable);
     bool enabled = state.enabled;
@@ -117,8 +117,8 @@ inline void expressionPage(panel::Expressions& state, const panel::EquipmentApi*
     ImGui::SeparatorText("自动张嘴");
     bool mouth = state.mouthEnabled;
     if (ImGui::Checkbox("启用自动张嘴", &mouth)) state.enableMouth(mouth);
-    ImGui::PushID(static_cast<int>(panel::mouthChannel));
-    expressionCombo(state, api, panel::mouthChannel);
+    ImGui::PushID(static_cast<int>(facial_expression::mouthChannel));
+    expressionCombo(state, api, facial_expression::mouthChannel);
     ImGui::PopID();
     if (state.mouthEnabled && state.mouthValid)
         ImGui::Text("下颌 %.2f    唇隙 %.2f    张嘴 %.2f", state.mouthScore.jaw, state.mouthScore.lips, state.mouthScore.opening);

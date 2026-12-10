@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace blink {
+namespace facial_expression::native {
 // SEH stays in a leaf with no C++ objects requiring unwinding. All game memory is read-only.
 inline bool Copy(uintptr_t at, void* out, size_t bytes) {
     if (at<0x10000 || bytes>65536 || at>0x7fffffffffffULL-bytes) return false;

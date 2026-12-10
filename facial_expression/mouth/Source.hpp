@@ -1,11 +1,11 @@
 #pragma once
 #include "Pose.hpp"
-#include "../blink/Source.hpp"
+#include "../native/Player.hpp"
 
 namespace mouth {
 class Source {
     struct Face {
-        blink::Selection selection;
+        facial_expression::native::Selection selection;
         uintptr_t bridge{}, actor{}, model{}, array{}, map{}, rest{}, pattern{}, motion{};
         bool operator==(const Face&) const = default;
     };
@@ -19,7 +19,7 @@ class Source {
     Face verified_{};
 
     bool links(Face& face) const {
-        using namespace blink;
+        using namespace facial_expression::native;
         if (!Select(Copy, image_, face.selection)) return false;
         const auto player = face.selection.player;
         face.bridge = Ptr(player + 0x126c8);
@@ -38,7 +38,7 @@ class Source {
     }
 
     bool motion(const Face& face, Motion& out) const {
-        using namespace blink;
+        using namespace facial_expression::native;
         for (unsigned i = 0; i < out.layers.size(); ++i) {
             const auto layer = face.motion + 0x80 + i * 0x1b0;
             if (!Read(layer, out.layers[i])) return false;
@@ -57,7 +57,7 @@ public:
     explicit Source(uintptr_t image) : image_(image) {}
 
     bool capture(Score& score, uintptr_t& player) {
-        using namespace blink;
+        using namespace facial_expression::native;
         Face before{}, after{};
         if (!links(before)) { verified_ = {}; return false; }
         if (before != verified_) {
