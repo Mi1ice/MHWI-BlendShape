@@ -8,7 +8,6 @@
 namespace panel {
 struct EquipmentApi {
     decltype(&MHWI_EquipmentAt) at{};
-    decltype(&MHWI_EquipmentWear) wear{};
     decltype(&MHWI_EquipmentMesh) mesh{};
     decltype(&MHWI_EquipmentMeshStatus) status{};
     decltype(&MHWI_EquipmentKeyName) name{};
@@ -26,7 +25,6 @@ struct EquipmentApi {
 
     bool connect(HMODULE module) {
         return module && resolve(module, at, "MHWI_EquipmentAt") &&
-            resolve(module, wear, "MHWI_EquipmentWear") &&
             resolve(module, mesh, "MHWI_EquipmentMesh") &&
             resolve(module, status, "MHWI_EquipmentMeshStatus") &&
             resolve(module, name, "MHWI_EquipmentKeyName") &&

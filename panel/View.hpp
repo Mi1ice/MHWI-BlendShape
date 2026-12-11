@@ -1,11 +1,12 @@
 #pragma once
-#include "ExpressionView.hpp"
 #include "Style.hpp"
 #include "preview.h"
-#include <array>
 #include <cmath>
+#include <iterator>
 
 namespace morphgui {
+inline constexpr const char* equipmentParts[]{"身体", "腕部", "腰部", "头部", "腿部"};
+
 inline const char* reloadMessage(int result) {
     switch (result) {
     case MHWI_PREVIEW_LOADED: return "重载成功，已载入新形状。";
@@ -19,7 +20,6 @@ inline const char* reloadMessage(int result) {
 
 struct View {
     panel::Preview preview;
-    facial_expression::Expressions expressions;
     uint32_t part = MHWI_BODY, mesh = 0;
     bool connected = false;
     const char* notice = "";
@@ -54,7 +54,6 @@ struct View {
         ImGui::TableHeadersRow();
         ImGui::PushID(reinterpret_cast<const void*>(static_cast<uintptr_t>(preview.handle)));
         ImGui::PushID(static_cast<int>(mesh));
-        const auto wear = preview.api.wear(preview.handle);
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(preview.names.size()));
         while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
@@ -66,8 +65,6 @@ struct View {
             ImGui::TableSetColumnIndex(1);
             float value{};
             if (preview.read(i, value)) {
-                const bool controlled = expressions.controls(wear, mesh, preview.names[i]);
-                ImGui::BeginDisabled(controlled);
                 const float width = ImGui::GetContentRegionAvail().x;
                 const float field = ImGui::CalcTextSize("0.0000000").x + 2 * ImGui::GetStyle().FramePadding.x;
                 const bool beside = width > 2 * field;
@@ -78,7 +75,6 @@ struct View {
                 ImGui::SetNextItemWidth(beside ? field : width);
                 if (ImGui::InputFloat("##weight", &value, 0, 0, "%.7g", ImGuiInputTextFlags_EnterReturnsTrue))
                     edit(i, value);
-                ImGui::EndDisabled();
             } else ui::Line("读取失败", ui::Tone::Warning);
             ImGui::PopID();
         }
@@ -92,10 +88,6 @@ struct View {
         if (!ImGui::BeginTabBar("panel-tabs")) return;
         if (ImGui::BeginTabItem("装备形态键")) {
             equipment();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("自动表情")) {
-            expressionPage(expressions, connected ? &preview.api : nullptr);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();

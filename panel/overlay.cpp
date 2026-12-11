@@ -11,9 +11,7 @@
 #include "QueueDiscovery.hpp"
 #include "View.hpp"
 #include "PanelLayout.hpp"
-#include "../facial_expression/Sampler.hpp"
 #include <filesystem>
-#include <fstream>
 #include <stdexcept>
 
 namespace morphgui {
@@ -125,7 +123,6 @@ struct State {
     std::atomic_uint64_t presents=0,drawn=0,busy=0,resizes=0;
     void Disable(const char* reason) {
         error=reason;input.available=false;input.RequestClose();
-        renderer.view.expressions.notify();
     }
 };
 State* state=nullptr;
@@ -248,43 +245,13 @@ bool Install(HINSTANCE module){
     for(auto& hook:state->hooks)if(!hook.enable())return false;
     state->input.available=true;return true;
 }
-// The pinned panel worker sleeps until a configuration change while expressions are idle.
-void RunExpressions() {
-    const auto image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    facial_expression::Sampler sampler(image);
-    auto& view = state->renderer.view;
-    auto& eyes = view.expressions;
-    DWORD delay = INFINITE;
-    while (WaitForSingleObject(eyes.wake, delay) != WAIT_FAILED) {
-        bool checkImage;
-        {
-            std::scoped_lock lock(state->input.gui);
-            checkImage = sampler.needsImageCheck(eyes);
-        }
-        if (checkImage) sampler.checkImage();
-        std::scoped_lock lock(state->input.gui);
-        if (!state->input.available) {
-            eyes.enable(false);
-            eyes.enableMouth(false);
-        }
-        sampler.capture(eyes);
-        if ((eyes.enabled || eyes.mouthEnabled) && !view.connected)
-            view.connected = view.preview.api.connect(GetModuleHandleW(L"MHWI-BlendShape.dll"));
-        if (view.connected) eyes.apply(view.preview.api, GetTickCount64());
-        const bool hasControl = eyes.hasControl();
-        delay = (eyes.enabled || eyes.mouthEnabled || hasControl) ? 8 : INFINITE;
-        if (!state->input.available && !hasControl) return;
-    }
-}
 DWORD WINAPI Worker(void* value){
     HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN|GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,reinterpret_cast<LPCWSTR>(&Worker),&pinned))return 1;
     wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);const auto path=std::filesystem::path(executable);
     if(_wcsicmp(path.filename().c_str(),L"MonsterHunterWorld.exe"))return 2;
     state=new State;
     try {
-        state->renderer.view.expressions.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!state->renderer.view.expressions.wake || !Install(static_cast<HINSTANCE>(value))) state->Disable("hook_install_failed");
-        else RunExpressions();
+        if (!Install(static_cast<HINSTANCE>(value))) state->Disable("hook_install_failed");
     } catch (...) {
         state->Disable("bootstrap_failed");
     }

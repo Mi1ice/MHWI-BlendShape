@@ -1,13 +1,14 @@
 # 自动表情模块
 
-本模块随 `MHWI-BlendShape-Panel.dll` 构建。Panel 宿主负责工作线程、唤醒事件和 UI。Runtime 可独立构建和运行，通过通用接口接收外部客户端的权重并执行形变。
+`codex/native-face-pose` 当前实现原生数据层，由研究仓的 `MHWI-NativeFacePoseProbe.dll` 独立构建和验证。Panel 只提供装备形态键手动预览。 [架构](../docs/architecture/FacialExpression.md)
 
-| 职责 | 代码 |
+| 文件 | 职责 |
 | --- | --- |
-| 原生姿态读取 | `native/` 负责共用的映像检查、内存读取和本地主角选择。 `blink/Source.hpp` 验证真实脸与辅助脸，`mouth/Source.hpp` 验证真实脸、外观与动画层。 |
-| 几何测量和语义信号 | 两个 `Pose.hpp` 分别计算左右闭合度，以及下颌强度、唇隙强度和组合后的单键张嘴权重。`Sampler.hpp` 采样启用的来源，`Expressions.hpp` 处理有效性。仅眼睑的同玩家阶段差异最多保持 40 ms，嘴部输入失效时恢复该路的原权重。 |
-| 表情映射与执行适配 | `Expressions.hpp` 按会话内的部位、模型、网格与键名解析显式绑定。按穿戴身份保存接管前的值，将多个网格或部位的权重批量提交，结束控制时写回原值。 |
+| `native/FacePoseCapture.hpp` | 捕获同一次真实玩家面部更新中的局部姿态、外观与动画过渡数据，校验来源和样本时效。 |
+| `native/FacePose.hpp` | 核验真脸身份、骨骼映射和层级，解码局部平移、旋转、比例及有效分量。 |
+| `native/FaceAppearance.hpp` | 通过原生端点和已配对的过渡缓存还原统一参考外观下的动态姿态，输出分量有效位及父链覆盖。 |
+| `native/Memory.hpp`、`native/Player.hpp`、`native/SupportedImage.hpp` | 提供受保护的内存读取、玩家选择及游戏映像校验。 |
 
-当前采样支持 Build 15539686 的本地女性角色。眼睑要求已验证的真实脸与辅助脸配对，嘴部限已验证外观的 `f_face000` 及稳定的单活动动画层。两路开关和显式绑定都只在当前会话内生效。构建、选择绑定和观察手动行状态见[面板操作](../panel/README.md#自动表情)。新增来源、特征或映射时遵循[五层职责及失效规则](../docs/architecture/FacialExpression.md)。
+历史实机验收覆盖 Steam Build 15539686、本地女性基础脸 `f_face000` 的受测外观、待机和原生动画过渡。几何特征及下游控制尚待开发。 [原生数据层验收](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/NativeDataLayer.md) · [技术规范](../docs/standards/FacialExpression.md)
 
-用户可以从 Runtime 支持的本地主角五部位装备 LOD 0 网格选择可用形态键。同一网格的原生骨骼表情与自动形态键表情混合驱动超出支持范围，通用蒙皮分类暂缓。 [装备接口](../docs/API.md#批量权重与画面生效) · [表情技术规范](../docs/standards/FacialExpression.md)
+在 VS x64 开发者 PowerShell 中，从并排的研究仓运行 `./tools/native-face-pose/build.ps1 -Dependencies $deps -Output $out`。脚本构建独立探针并运行已有的姿态与外观回归。第三方目录沿用面板构建中的 SafetyHook 依赖。 [验证脚本](../../MHWI-BlendShapeResearch/tools/native-face-pose/build.ps1) · [依赖目录](../panel/README.md#构建和回归)
