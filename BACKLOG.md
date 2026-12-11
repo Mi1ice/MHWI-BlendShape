@@ -36,6 +36,8 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
+| P1 | Open | **原生数据层的解耦** 定义“面部标准姿态”为未经外观参数修正的原生动态姿态。原生数据层输入为真实玩家的面部骨骼姿态。输出为经外观参数逆变换之后的面部标准骨骼姿态，供下游几何特征层求解使用。 | 现在。|
+| P1 | Deferred | **几何特征层完善** 根据面部标准骨骼姿态求解几何特征，需设计相应的算法。 | 原生数据层的解耦收尾。|
 | — | Closed | **FE-002 · 执行机制简化与多网格控制恢复。** Kaguya 与 Lazuli 实机验收通过，覆盖跨部位批量、原权重恢复、重载和换装。 [实机验收](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002-multi-target.md#实机验收) | 2026-12-11 验收关闭。 |
 | — | Deferred | **目标网格有效蒙皮分类。** 研究保留实际解码条件、骨骼映射、职责和父链判定。同网格的骨骼表情与自动形态键表情须互斥。 [调查](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002.md) | 出现原生局部面部骨骼影响的装备目标及实际使用需求时，复核支持边界。 |
 | — | Closed | **Rearrange-001 · 模块迁移与 Runtime 通用性。** 表情职责迁入 `facial_expression/`（`1ea7b28`），Runtime 提供网格证据和临时覆盖（`27ec42a`）。独立客户端已在腕部普通键验证覆盖、撤销与到期恢复。 [最终验收](../MHWI-BlendShapeResearch/docs/task/Rearrange-001.md#最终验收与关闭记录) | 2026-12-10 验收关闭。 |
