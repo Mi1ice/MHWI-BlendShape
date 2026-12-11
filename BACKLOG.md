@@ -36,7 +36,7 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
-| P1 | In Progress | **原生数据层的解耦。** 原生姿态采集及外观标准化通过独立探针验证。旧表情链已移除。 [当前状态](facial_expression/README.md) | 清理提交待审查。 |
+| P1 | Closed | **原生数据层的解耦。** 原生姿态采集及外观标准化通过独立探针验证。旧表情链已移除。 [当前状态](facial_expression/README.md) · [清理报告](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/NativeDataLayer-Cleanup.md) | 2026-12-12 审查通过。 |
 | P1 | Deferred | **几何特征层完善** 根据面部标准骨骼姿态求解几何特征，需设计相应的算法。 | 等待后续开发决定。 |
 | — | Closed | **FE-002 · 执行机制简化与多网格控制恢复。** Kaguya 与 Lazuli 实机验收通过，覆盖跨部位批量、原权重恢复、重载和换装。 [实机验收](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002-multi-target.md#实机验收) | 2026-12-11 验收关闭。 |
 | — | Deferred | **目标网格有效蒙皮分类。** 研究保留实际解码条件、骨骼映射、职责和父链判定。同网格的骨骼表情与自动形态键表情须互斥。 [调查](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002.md) | 出现原生局部面部骨骼影响的装备目标及实际使用需求时，复核支持边界。 |
