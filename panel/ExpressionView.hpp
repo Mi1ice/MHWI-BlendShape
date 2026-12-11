@@ -93,35 +93,32 @@ inline void expressionPage(facial_expression::Expressions& state, const panel::E
     const bool automaticAvailable = api != nullptr;
     ImGui::BeginDisabled(!automaticAvailable);
     bool enabled = state.enabled;
-    if (ImGui::Checkbox("启用自动表情", &enabled)) state.enable(enabled);
-    if (ImGui::BeginTable("eye-bindings", 3, ImGuiTableFlags_SizingStretchProp)) {
+    if (ImGui::Checkbox("启用自动表情", &enabled)) {
+        state.enable(enabled);
+        state.enableMouth(enabled);
+    }
+    if (ImGui::BeginTable("expression-bindings", 3, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("表情", ImGuiTableColumnFlags_WidthFixed);
         ImGui::TableSetupColumn("形态键", ImGuiTableColumnFlags_WidthStretch);
         ImGui::TableSetupColumn("当前权重", ImGuiTableColumnFlags_WidthFixed);
         ImGui::TableHeadersRow();
-        for (unsigned eye = 0; eye < 2; ++eye) {
-            ImGui::PushID(static_cast<int>(eye));
+        for (unsigned channel = 0; channel < std::size(expressionNames); ++channel) {
+            ImGui::PushID(static_cast<int>(channel));
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(expressionNames[eye]);
+            ImGui::TextUnformatted(expressionNames[channel]);
             ImGui::TableSetColumnIndex(1);
-            expressionCombo(state, api, eye);
+            expressionCombo(state, api, channel);
             ImGui::TableSetColumnIndex(2);
-            if (state.enabled && state.valid) ImGui::Text("%.2f", state.weights[eye]);
-            else ImGui::TextUnformatted("—");
+            if (state.channelReady(channel)) {
+                const double weight = channel == facial_expression::mouthChannel ? state.mouthScore.opening : state.weights[channel];
+                ImGui::Text("%.2f", weight);
+            } else ImGui::TextUnformatted("—");
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
-    ImGui::SeparatorText("自动张嘴");
-    bool mouth = state.mouthEnabled;
-    if (ImGui::Checkbox("启用自动张嘴", &mouth)) state.enableMouth(mouth);
-    ImGui::PushID(static_cast<int>(facial_expression::mouthChannel));
-    expressionCombo(state, api, facial_expression::mouthChannel);
-    ImGui::PopID();
-    if (state.mouthEnabled && state.mouthValid)
-        ImGui::Text("下颌 %.2f    唇隙 %.2f    张嘴 %.2f", state.mouthScore.jaw, state.mouthScore.lips, state.mouthScore.opening);
     if ((state.enabled && !state.valid) || (state.mouthEnabled && !state.mouthValid))
         ImGui::TextDisabled("部分启用的原生姿态当前不可用。");
     if (std::any_of(state.bindings.begin(), state.bindings.end(), [&](const auto& b) {
