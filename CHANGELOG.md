@@ -3,7 +3,8 @@
 ## Unreleased
 
 - 表情模块按需计算左右眼闭合 `blink.L/R`、下颌开合 `jawOpen` 和中央分唇 `lipOpen`，四路各自返回强度与有效状态。女性基础脸的离线动画和实机归档回放已通过验收。[验证范围与限制](facial_expression/README.md#验证范围与复现)
-- 新增显式形态键映射。一个信号可驱动多个目标，完整张嘴键取同帧下颌与分唇强度的较小值。当前只能计算目标权重，尚未接入装备自动调权。[映射规则](facial_expression/README.md#表情映射层) · [技术规范 v0.3.8](docs/standards/FacialExpression.md#v038--2026-12-12)
+- 新增显式形态键映射。一个信号可驱动多个目标，完整张嘴键取同帧下颌与分唇强度的较小值。[映射规则](facial_expression/README.md#表情映射层) · [技术规范 v0.3.8](docs/standards/FacialExpression.md#v038--2026-12-12)
+- 新增[执行适配层](facial_expression/README.md#执行适配层)，可跨部位和子网格批量调权，按穿戴身份逐键保存和恢复原请求值。独立宿主已通过离线验收，正式面板尚未接入，新版游戏内效果尚未验证。[技术规范 v0.3.9](docs/standards/FacialExpression.md#v039--2026-12-12)
 - `codex/native-face-pose` 保留新版原生数据层及独立研究探针入口，移除旧眨眼、张嘴驱动链和 Panel 自动表情页。面板继续提供手动调权与预览重载。 [当前架构](docs/architecture/FacialExpression.md)
 - 公开装备 ABI 保留原名称、签名及序号。此前未发布的网格证据和临时权重覆盖接口已移除。 [接口契约](docs/API.md#批量权重与画面生效)
 - 面部表情技术规范 v0.3.4 确立稀疏几何优先的提取路线，以及正常原生动画过渡中的姿态采样要求。本项为文档修订。 [规范修订记录](docs/standards/FacialExpression.md#v034--2026-12-11)

@@ -2,7 +2,9 @@
 
 ## 架构图
 
-原生数据、几何特征、语义信号和表情映射四层均已验收。原生采集有独立探针实机证据，从标准姿态到 Runtime 请求已在独立宿主离线验证。正式 Panel 尚未接入。[验证范围与复现](../../facial_expression/README.md#验证范围与复现)。图中实线表示已实现的数据流，虚线表示尚未接入的路径。
+原生数据、几何特征、语义信号、表情映射和执行适配五层均已实现。原生采集由独立探针在游戏内验证。从标准姿态到 Runtime 请求的链路已在独立宿主通过离线验收，并用 WARP 核对实际资产的绘制。正式 Panel 尚未接入，新版自动表情尚未实机验收。[验证范围与复现](../../facial_expression/README.md#验证范围与复现)
+
+下图展示数据流。虚线表示尚未接入的路径。
 
 ```mermaid
 flowchart LR
@@ -32,7 +34,7 @@ flowchart LR
 
 独立研究探针在原生面部更新的 CPU 矩阵入口采集局部姿态，用同次更新的外观端点、已配对过渡缓存和混合系数求得标准动态姿态。输出保留骨骼身份、父子关系、局部平移／旋转／比例、来源和时序、逐分量有效位及父链覆盖。 [采集实现](../../facial_expression/native/FacePoseCapture.hpp) · [标准化实现](../../facial_expression/native/FaceAppearance.hpp)
 
-实机调用方依据 `FacePoseCapture::Latest` 的返回值决定是否传入同次更新的 `standard`。来源、外观、时效和序号在此处核验。调用方保留对应帧的身份与时序信息，几何层只接收标准姿态和请求。
+[执行会话](../../facial_expression/execution/Session.hpp)通过 `FacePoseCapture::Latest` 的返回值判断能否使用同次更新的 `standard`。只有 `Ready` 或 `Partial` 且序号更新时才可能求值。来源或外观变化时，先停止旧驱动并处理恢复。几何层只接收标准姿态和请求。
 
 ### 几何特征
 
@@ -54,4 +56,6 @@ flowchart LR
 
 ### 执行适配
 
-绑定成功仅表示配置已被接受。目标是否仍在当前穿戴的键目录中、网格是否允许自动驱动，都需在执行前另行核验。[Session](../../facial_expression/execution/Session.hpp) 只对获准目标合并请求。普通写失败等待下一份有效新姿态，原值恢复独立重试。同穿戴重载按名重定位，换穿戴作废旧原值。手动互斥限遵守控制状态的同一宿主。Panel 仍直接调用装备 C API 提供手动读写与重载。 [总体架构](Overview.md) · [表情技术规范](../standards/FacialExpression.md)
+[Session](../../facial_expression/execution/Session.hpp) 每轮先核对穿戴、选择句柄、键目录与宿主确认的网格资格，再按活跃绑定合并信号和测量请求。多个目标共享同一次姿态求值。普通写入失败后等待下一份有效新姿态。`NoUpdate` 不重放普通请求，仍可提交恢复项。
+
+会话按键保存接管前的请求值。首次写入获接受后接管，恢复写入获接受后释放。确认换装或删键时作废旧记录。多网格绘制仍可能等待整组就绪。手动编辑互斥由宿主执行，当前 Panel 直接调用装备 C API。[接管与恢复规则](../standards/FacialExpression.md#117-权重接管与恢复) · [帧采样](Overview.md#权重与绘制)

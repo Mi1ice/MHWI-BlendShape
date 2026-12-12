@@ -1,7 +1,7 @@
 # MHWI-BlendShape 面部表情语义与映射技术规范
 
 **英文名称：** MHWI-BlendShape Facial Expression and Retargeting Specification  
-**规范版本：** v0.3.8\
+**规范版本：** v0.3.9\
 **状态：** 正式开发依据\
 **修订日期：** 2026-12-12\
 **适用项目：** MHWI-BlendShape、MHWI-BlendShapeResearch
@@ -193,7 +193,7 @@ ShapeKeySystem（SKS）作为重要的工程架构参考。
 
 左右眼、下颌和中央分唇分别判定有效性。合并多路输出前必须确认它们来自同一玩家的同一次姿态求值。失效只沿实际依赖传播。例如，分唇不可用时，分唇键和完整张嘴键均无有效权重，独立下颌键与眼睑键仍可正常求值。
 
-以下为后续执行适配的要求。有效零正常提交，继续控制该键。来源暂不可用、未支持或身份失效时结束受影响目标的控制，按第 11.7 节恢复原权重。玩家身份冲突时须恢复各通道控制的键，重新验明来源。仅在已经验证的同身份短暂阶段差异中允许有时限地沿用上一执行值，身份变化或期限届满即失效。重新接管需要当前身份下的新有效输入。
+有效零是合法权重，继续控制该键。来源暂不可用、未支持或身份失效时，停止驱动受影响的目标，按第 11.7 节恢复原权重。玩家身份冲突时须恢复各通道控制的键，重新验明来源。仅在已经验证的同身份短暂阶段差异中允许有时限地沿用上一执行值，身份变化或期限届满即失效。重新接管需要当前身份下的新有效输入。
 
 ### 8.3 信号命名
 
@@ -381,7 +381,7 @@ AEIOU 属于可选的目标模型口型表达体系，不作为基础内部表�
 | 骨骼驱动型（Bone-driven） | 顶点受到原生局部表情骨的有效蒙皮影响，包括加权骨骼继承的局部表情运动 | 局部表情由原生骨骼控制。此类目标网格超出自动形态键表情的支持范围。 |
 | 形态键驱动型（BlendShape-driven） | 局部表情由形态键表达，目标顶点没有上述有效影响 | 可将受支持的语义信号绑定至模型形态键。 |
 
-自动绑定的目标范围限定为本地主角可穿戴的五部位装备 MOD3 中，Runtime 已支持的 LOD 0 网格。同一信号可以显式绑定多个目标键。后续执行适配可跨子网格和装备部位同时执行。Facial Expression 应按当前目录解析绑定，并遵循上述驱动边界。通用有效蒙皮分类留待出现实际需求后评估。
+自动绑定限于本地主角可穿戴的五部位装备 MOD3 中 Runtime 已支持的 LOD 0 网格。同一信号可显式绑定多个目标键，跨子网格和装备部位批量提交。执行适配层按当前穿戴和键目录解析绑定，宿主须确认目标网格采用形态键驱动。仅凭绑定成功或同名键命中无法判定驱动资格。通用有效蒙皮分类留待出现实际需求后评估。
 
 原生面部姿态仍可用于提取语义信号。采用形态键驱动时，应保留游戏原生骨骼、绑定姿态及整体运动。
 
@@ -391,9 +391,20 @@ AEIOU 属于可选的目标模型口型表达体系，不作为基础内部表�
 
 ### 11.7 权重接管与恢复
 
-Runtime 维护统一的请求权重。后续接入自动执行时，Facial Expression 应在接管前读取当前值，随后通过 `MHWI_SetEquipmentKeys` 提交映射权重。解绑、关闭、输入失效或受控停止时，按穿戴身份、子网格与键名写回原权重。目标仍有效但写回失败时继续重试，写回成功后解锁手动编辑。重新接管时读取当时的请求值。 [权重与绘制](../architecture/Overview.md#权重与绘制)
+Runtime 维护所有客户端共享的请求权重。执行适配层按键记录控制状态，依据 `MHWI_SetEquipmentKeys` 每次实际接受的项目更新记录。
 
-换装或目标键移除时作废旧记录。同穿戴重载延续同名键的请求值，按新目录定位该键并沿用接管前的原权重。每个键由单一控制器写入。若控制器异常停止而无法恢复，最后一次请求值可能保留。验收分别核对请求接受、权重读回与实际绘制。
+| 情形 | 处理 |
+| --- | --- |
+| 首次接管或释放后重新接管 | 先读取当前请求值。首次写入获接受后才保存该原值并接管。读取或首次写入失败时不接管。 |
+| 普通驱动写入失败 | 已接管键保留原值。等下一份有效新姿态重新求值并提交，禁止用旧映射结果接管新目标。 |
+| `NoUpdate` 或重复序号 | 不重新求值，不重放普通写入。仍须核验目标并处理待恢复项。 |
+| 解绑、关闭、资格撤销或输入失效 | 按穿戴身份、子网格和键名写回受影响键的原值。写回失败时保留记录，后续更新独立重试，无需等待新姿态。写回获接受后释放控制。 |
+| 同一穿戴重载 | 按新目录重新定位同名键，沿用接管前的原值。 |
+| 身份或目录暂不可查 | 保留记录，暂停向未确认目标写入。确认换装或目标键移除后作废旧记录。 |
+
+同一目标键应由单一控制器写入。宿主在手动编辑前须核验当前穿戴和控制状态，拒绝编辑受控或待恢复的键。当前仅在独立宿主内验证互斥。正式 Panel 接入时也须遵守这一约束。Runtime 不仲裁不同客户端的写入。
+
+受控停止时，宿主须继续更新以处理待恢复项。若控制器异常停止，最后一次请求值可能保留。恢复请求获接受后，画面生效时间仍取决于 Runtime 的帧采样。验收分别核对请求接受、权重读回与实际绘制。[权重与绘制](../architecture/Overview.md#权重与绘制)
 
 ## 12. 分层兼容与扩展
 
@@ -490,6 +501,7 @@ Runtime 维护统一的请求权重。后续接入自动执行时，Facial Expre
 - [GFL-EXP-001 至 004 的实施与验收](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/GeometricFeatureLayer.md) · [标准变换证据](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-01-results.md) · [全动作验证与最终选点](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-04.md)。
 - [SSL-EXP-001 至 004 的三路语义验收](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/SemanticSignalLayer.md) · [动作、归档与故障回归](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md)。
 - [EML-EXP-001 至 004 的分唇与映射验收](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/ExpressionMappingLayer.md) · [标定、联合映射与扩展前后回归](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExpressionMappingLayer-results.md)。
+- [EAL-EXP-001 至 004 的执行适配验收](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/ExecutionAdapterLayer.md) · [离线回放、绘制与成本](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md) · [审查保留项 R-01 至 R-03](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md#6-需求与正确性审查)。
 
 - NFA-001：原生面部动画资源提取。
 - NFA-002：Action、轨道和关键帧索引。
@@ -517,6 +529,10 @@ Runtime 维护统一的请求权重。后续接入自动执行时，Facial Expre
 ---
 
 ## 修订记录
+
+### v0.3.9 · 2026-12-12
+
+依据 EAL-EXP-001 至 004 的独立宿主离线验收，明确目标准入、按穿戴接管与恢复、普通写入和恢复重试的时序，以及手动互斥的适用范围。信号语义、映射规则和装备 API 保持不变，无需迁移模型或配置。正式 Panel 接入和新版实机验收尚未开展。
 
 ### v0.3.8 · 2026-12-12
 

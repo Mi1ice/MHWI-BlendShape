@@ -101,10 +101,10 @@ session.Update(capture, scratch, eligible);  // 活跃时每轮一次
 `eligible(target, wear, handle)` 由宿主按当前穿戴、模型和网格用途判定。仅允许明确使用形态键表达局部表情的五部位装备 LOD 0 网格。自动控制不支持局部表情骨与形态键混用。没有通用蒙皮分类。绑定和找到同名键都不能替代这一判断。
 
 - 只对新鲜、同源的标准姿态求值。首次批写接受后保留原请求值。有效零继续控制。普通写失败等下一份新有效姿态，`NoUpdate` 不重放。关闭、解绑、资格撤销和输入失效会触发原值恢复。
-- 调用 `Unbind(target)` 或 `Enable(false)` 后继续更新。用 `HasControl()` 检查是否还有受控或待恢复项。恢复重试无需新姿态。穿戴暂不可查时保留记录，确认换装或删键后作废。异常退出无法保证恢复。
+- 调用 `Unbind(target)` 或 `Enable(false)` 后继续更新。恢复重试无需新姿态。`HasControl()` 返回 true 表示仍有受控或待恢复记录。穿戴长期不可查时它也可能一直返回 true，无法据此区分写回失败和身份未确认。确认换装或删键后作废旧记录。异常退出无法保证恢复。
 - 同一宿主提交手动编辑前须核对当前选择并检查 `Controls(wear, target)`，返回 true 时拒绝编辑。后续正式 Panel 接入须遵守此约束。目前 Panel 和其他客户端仍可写共享请求值，验证时须保持同键单一写入方。
 
-[离线验证与限制](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md)覆盖真实装备接口宿主、归档回放和 WARP。尚未在游戏中运行新版自动控制。
+Runtime 接受恢复请求后，会话释放该键。宿主核对当前目标并确认 `Controls(wear, target)` 返回 false 后即可允许手动编辑。实际绘制仍受[多网格帧采样](../docs/architecture/Overview.md#权重与绘制)约束。逐键隔离的失败分类、控制状态的可见性和缺少绘制时的恢复风险见[审查记录](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md#6-需求与正确性审查)。
 
 ## 验证范围与复现
 
@@ -123,6 +123,12 @@ foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping', 'execution') {
 ```
 
 在并排的研究仓也可以运行 `./tools/FacialExpressionRe/ExpressionMappingLayer/run.ps1 test`，调用同一组测试。
+
+### 执行适配层离线验收
+
+产品提交 `1d02f16` 在独立宿主中通过接管、恢复、重载、换装及故障回归。从标准姿态到 Runtime 请求共核对 1,953,104 组输入，覆盖 16 种请求组合。另用 Kaguya 头部和 Lazuli 身体的三个网格核对八键读回及 48 次 WARP 深度和颜色绘制。新版自动表情尚未在游戏内验收。
+
+八键重复序号、新姿态同值和变值批写的离线耗时中位数分别为 0.2、2.0 和 8.0 µs。夹具预置穿戴，未计入真实采集、游戏内装备扫描或 GPU 帧耗时。[实验结果与计时条件](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md) · [研究仓复现步骤](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md#5-复现与证据边界)
 
 ### 表情映射与四路信号
 
