@@ -21,18 +21,21 @@ struct Signals { Signal jawOpen, blinkLeft, blinkRight; };
 namespace detail {
 
 struct Range { double atZero, atOne; };
+struct LidCalibration { Range innerMm, centerMm, outerMm; };
 
-// An omitted range excludes that feature from the formula for every frame.
+// An enabled eye always needs all three gaps on that side.
 struct Calibration {
     std::optional<Range> toothGapMm, jawPitchDeg;
-    std::optional<Range> leftMeanMm, rightMeanMm;
+    std::optional<LidCalibration> left, right;
 };
+// SSL-EXP-003 C2, f_face000. Both sides share endpoints, never measurements.
+inline constexpr LidCalibration c2{{5., .2}, {9., .2}, {6.5, .2}};
 // SSL-EXP-002B, f_face000. Pitch moves the saturation gap, never caps opening.
-inline constexpr Calibration calibrated{Range{3., 38.}, Range{0., 16.5}, {}, {}};
+inline constexpr Calibration calibrated{Range{3., 38.}, Range{0., 16.5}, c2, c2};
 
 constexpr GeometryRequest RequiredGeometry(Request request, const Calibration& c) {
     return {{request.jawOpen && c.toothGapMm, request.jawOpen && c.jawPitchDeg, false},
-            {request.blinkLeft && c.leftMeanMm, request.blinkRight && c.rightMeanMm}};
+            {request.blinkLeft && c.left, request.blinkRight && c.right}};
 }
 
 enum class Direction { Increasing, Decreasing };
@@ -79,17 +82,26 @@ inline Signal Jaw(const geometry::MouthMeasurements& mouth, geometry::MouthReque
     return LinearOnset(mouth.toothGapMm.value, *c.toothGapMm, pitch.value);
 }
 
+inline Signal Blink(const geometry::EyelidGaps& eye, const LidCalibration& c) {
+    const auto inner = Normalize(eye.innerMm, c.innerMm, Direction::Decreasing);
+    const auto center = Normalize(eye.centerMm, c.centerMm, Direction::Decreasing);
+    const auto outer = Normalize(eye.outerMm, c.outerMm, Direction::Decreasing);
+    if (inner.status == Status::Invalid || center.status == Status::Invalid || outer.status == Status::Invalid)
+        return {Status::Invalid};
+    if (inner.status != Status::Valid || center.status != Status::Valid || outer.status != Status::Valid)
+        return {Status::Unavailable};
+    return {Status::Valid, (inner.value + center.value + outer.value) / 3.};
+}
+
 inline Signals Evaluate(Request request, const geometry::MouthMeasurements& mouth,
                         const geometry::EyeMeasurements& eyes, const Calibration& c) {
     const auto need = RequiredGeometry(request, c);
     Signals out{};
     if (request.jawOpen) out.jawOpen = Jaw(mouth, need.mouth, c);
     if (request.blinkLeft)
-        out.blinkLeft = need.eyes.left ? Normalize(eyes.left.meanMm, *c.leftMeanMm, Direction::Decreasing)
-                                       : Signal{Status::Unsupported};
+        out.blinkLeft = need.eyes.left ? Blink(eyes.left, *c.left) : Signal{Status::Unsupported};
     if (request.blinkRight)
-        out.blinkRight = need.eyes.right ? Normalize(eyes.right.meanMm, *c.rightMeanMm, Direction::Decreasing)
-                                         : Signal{Status::Unsupported};
+        out.blinkRight = need.eyes.right ? Blink(eyes.right, *c.right) : Signal{Status::Unsupported};
     return out;
 }
 

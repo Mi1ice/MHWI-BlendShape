@@ -1,6 +1,6 @@
 # 自动表情模块
 
-模块输出标准骨骼姿态、带有效状态的几何测量和内部下颌开合强度。目标绑定和自动权重提交尚未接入，Panel 只提供装备形态键手动预览。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
+模块输出标准骨骼姿态、带有效状态的几何测量和内部下颌开合与左右眼闭合强度。目标绑定和自动权重提交尚未接入，Panel 只提供装备形态键手动预览。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
 
 ## 原生数据层
 
@@ -39,16 +39,19 @@ const auto mouth = g::EvaluateMouth(update.standard, {true, true, true});
 ```cpp
 namespace s = facial_expression::semantic;
 namespace g = facial_expression::geometry;
-constexpr s::Request request{true, false, false};
+constexpr s::Request request{true, true, true};
 constexpr auto need = s::RequiredGeometry(request);
-const auto jaw = s::Evaluate(request, g::EvaluateMouth(update.standard, need.mouth), {}).jawOpen;
+const auto signals = s::Evaluate(request, g::EvaluateMouth(update.standard, need.mouth),
+                                 g::EvaluateEyes(update.standard, need.eyes));
 ```
 
-仅在 `jaw.status == s::Status::Valid` 时读取 `jaw.value`，包括有效的 0。未请求为 `NotRequested`，缺项或骨链不完整为 `Unavailable`，身份错配、退化或非有限输入为 `Invalid`。两类故障并存时返回 `Invalid`。左右眼未标定，请求时为 `Unsupported`。
+逐项检查 `signals.jawOpen`、`signals.blinkLeft` 和 `signals.blinkRight`，仅在 `status == s::Status::Valid` 时读取 `value`，包括有效的 0。未请求为 `NotRequested`，缺项或骨链不完整为 `Unavailable`，身份错配、退化或非有限输入为 `Invalid`。两类故障并存时返回 `Invalid`。
+
+`blink.L/R` 采用 [C2](../docs/standards/FacialExpression.md#86-左右眼闭合强度)。每侧仅依赖自身的 `innerMm`、`centerMm`、`outerMm`，不读取 `meanMm`。任一点不可用只影响对应侧。已接受 Action 107 右眼开眼末步变化量 0.034966 低于研究门槛 0.04 的偏差。实机需关注微小残隙饱和、近似姿态的强度分歧及眯眼歧义。[迁移回归与原始失败记录](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-03A.md)
 
 `jawOpen` 采用 [linearOnset](../docs/standards/FacialExpression.md#85-下颌打开强度)，只需齿间距和开向角。计算不读唇隙、历史或目标键。低角度大位移饱和端点缺少独立验证，部分回闭过渡可能短暂保持 1。牙列位移和下巴运动冲突时，输出可能无法反映预期的开合强度。当前只验证了女性参考域的离线回放。
 
-在正式仓根目录的 VS x64 开发者 PowerShell 中运行[独立回归](test/jaw_open.cpp)，无需游戏资源。
+在正式仓根目录的 VS x64 开发者 PowerShell 中运行[下颌](test/jaw_open.cpp)和[眼睑](test/blink.cpp)回归，无需游戏资源。
 
 ```powershell
 New-Item -ItemType Directory -Force build/expression | Out-Null
@@ -56,6 +59,10 @@ cl.exe /nologo /MT /utf-8 /O2 /EHsc /std:c++latest /W4 /WX facial_expression/tes
 if ($LASTEXITCODE) { throw 'compile jaw_open' }
 & ./build/expression/jaw_open.exe
 if ($LASTEXITCODE) { throw 'jaw_open regression' }
+cl.exe /nologo /MT /utf-8 /O2 /EHsc /std:c++latest /W4 /WX facial_expression/test/blink.cpp /Fobuild/expression/blink.obj /Febuild/expression/blink.exe
+if ($LASTEXITCODE) { throw 'compile blink' }
+& ./build/expression/blink.exe
+if ($LASTEXITCODE) { throw 'blink regression' }
 ```
 
 研究仓的 [SSL-EXP-002C 回归记录](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-02C.md)涵盖 60,160 帧标准姿态及信号失效隔离。

@@ -14,7 +14,7 @@ int main() {
     constexpr s::Request all{true, true, true};
     constexpr auto need = s::RequiredGeometry(all);
     static_assert(need.mouth.toothGap && need.mouth.jawPitch && !need.mouth.centralLipGap);
-    static_assert(!need.eyes.left && !need.eyes.right);
+    static_assert(need.eyes.left && need.eyes.right);
     constexpr auto eyes = s::RequiredGeometry({false, true, true});
     static_assert(!eyes.mouth.toothGap && !eyes.mouth.jawPitch && !eyes.mouth.centralLipGap);
 
@@ -47,7 +47,7 @@ int main() {
     const g::MouthMeasurements m{valid(38), valid(0), valid(-5)};
     const auto result = s::Evaluate(all, m, {});
     if (result.jawOpen.status != Status::Valid || result.jawOpen.value != 1. ||
-        result.blinkLeft.status != Status::Unsupported || result.blinkRight.status != Status::Unsupported ||
+        result.blinkLeft.status != Status::Unavailable || result.blinkRight.status != Status::Unavailable ||
         s::Evaluate({}, m, {}).jawOpen.status != Status::NotRequested) return 4;
     std::puts("PASS jawOpen calibration, requests and failures");
 }
