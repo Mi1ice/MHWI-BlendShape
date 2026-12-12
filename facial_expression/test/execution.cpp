@@ -1,0 +1,99 @@
+#define NOMINMAX
+#include "../execution/Session.hpp"
+#include <cassert>
+#include <cstdio>
+
+namespace x = facial_expression::execution;
+namespace n = facial_expression::native;
+namespace m = facial_expression::mapping;
+namespace g = facial_expression::geometry;
+
+namespace {
+float weight = .25f;
+unsigned reads{}, writes{};
+bool reject{};
+const x::EquipmentApi equipment{
+    [](uint32_t part, MHWI_EquipmentInfo* info) {
+        assert(part == MHWI_HEAD);
+        *info = {1, 1, "test.mod3"};
+        return 1;
+    },
+    [](uint64_t) -> uint64_t { return 7; },
+    [](uint64_t, uint32_t, uint32_t* count) { *count = 1; return 1; },
+    [](uint64_t, uint32_t, uint32_t* status) { *status = MHWI_DATA_LOADED; return 1; },
+    [](uint64_t, uint32_t, uint32_t, char* name, uint32_t size) -> uint32_t {
+        if (size >= 4) std::memcpy(name, "lid", 4);
+        return 4;
+    },
+    [](uint64_t, uint32_t, uint32_t, float* out) { ++reads; *out = weight; return 1; },
+    [](const MHWI_EquipmentWrite* batch, uint32_t count, uint32_t*) -> int {
+        assert(count == 1 && batch->handle == 1 && !batch->mesh && !batch->key);
+        ++writes;
+        if (reject) return MHWI_GROUP_REJECTED;
+        weight = batch->weight;
+        return MHWI_GROUP_ACCEPTED;
+    }
+};
+
+struct Sample {
+    n::FaceFrame frame{};
+    n::StandardFacePose standard{};
+};
+
+struct Source {
+    uint64_t sequence{};
+    int64_t now{};
+    n::PoseStatus Latest(uint64_t seen, Sample& sample) const {
+        sample.frame.sequence = sequence;
+        return n::CheckFaceFrame(sample.frame, n::PoseStatus::Ready, {}, {}, seen, now, 100);
+    }
+};
+}
+
+int main() {
+    Sample sample;
+    auto& pose = sample.standard.pose;
+    for (const auto& bone : g::bones) {
+        pose.functions[bone.function] = bone.index;
+        auto& local = pose.bones[bone.index];
+        local.function = bone.function;
+        local.parent = bone.parentSlot == 255 ? n::noParent : g::bones[bone.parentSlot].index;
+        local.rotation[3] = 1;
+        local.scale = {1, 1, 1};
+        local.valid = n::completeTransform;
+        sample.standard.chainComplete[bone.index] = 1;
+    }
+    Source source;
+    x::Session session(equipment);
+    const m::Target target{MHWI_HEAD, 0, "test.mod3", "lid"};
+    auto tick = [&] {
+        session.Update(source, sample, [](const m::Target&, uint64_t, uint64_t) { return true; });
+    };
+    session.Enable(true);
+    assert(session.Bind({target, m::Rule::BlinkLeft}) == m::BindResult::Added);
+    tick();
+    assert(!writes);
+    ++source.sequence;
+    reject = true;
+    tick();
+    reject = false;
+    tick();
+    assert(!session.HasControl() && reads == 1 && writes == 1 && weight == .25f);
+    weight = .4f;
+    ++source.sequence;
+    tick();
+    assert(session.Controls(7, target) && reads == 2 && writes == 2);
+    source.now = 100;
+    tick();
+    assert(writes == 2);
+    source.now = 101;
+    reject = true;
+    tick();
+    assert(session.Controls(7, target) && writes == 3);
+    assert(session.Unbind(target));
+    session.Enable(false);
+    reject = false;
+    tick();
+    assert(!session.HasControl() && weight == .4f && reads == 2 && writes == 4);
+    std::puts("PASS failed drive waits for a fresh pose, expired restore retries after unbind and disable");
+}
