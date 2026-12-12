@@ -1,6 +1,6 @@
 # 自动表情模块
 
-模块从标准骨骼姿态按需计算几何测量、下颌与分唇、左右眼闭合强度及显式绑定目标的权重。执行适配已通过独立宿主的离线回归，正式 Panel 仍只提供手动预览。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
+模块从标准骨骼姿态按需计算几何测量、下颌与分唇、左右眼闭合强度及显式绑定目标的权重。[正式 Panel](../panel/README.md) 已接入，实机待验。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
 
 ## 原生数据层
 
@@ -102,7 +102,8 @@ session.Update(capture, scratch, eligible);  // 活跃时每轮一次
 
 - 只对新鲜、同源的标准姿态求值。首次批写接受后保留原请求值。有效零继续控制。普通写失败等下一份新有效姿态，`NoUpdate` 不重放。关闭、解绑、资格撤销和输入失效会触发原值恢复。
 - 调用 `Unbind(target)` 或 `Enable(false)` 后继续更新。恢复重试无需新姿态。`HasControl()` 返回 true 表示仍有受控或待恢复记录。穿戴长期不可查时它也可能一直返回 true，无法据此区分写回失败和身份未确认。确认换装或删键后作废旧记录。异常退出无法保证恢复。
-- 同一宿主提交手动编辑前须核对当前选择并检查 `Controls(wear, target)`，返回 true 时拒绝编辑。后续正式 Panel 接入须遵守此约束。目前 Panel 和其他客户端仍可写共享请求值，验证时须保持同键单一写入方。
+- 同一宿主提交手动编辑前须核对当前选择并检查 `Controls(wear, target)`，返回 true 时拒绝编辑。Panel 已执行此检查。其他客户端仍可写共享请求值，验证时须保持同键单一写入方。
+- 通过 `Entries()`、`Last()` 读取逐键状态和姿态诊断。只读视图在会话变更前使用。可向 `Update` 传入可选的 `Timing*` 累加读取、求值及批写次数与耗时。
 
 Runtime 接受恢复请求后，会话释放该键。宿主核对当前目标并确认 `Controls(wear, target)` 返回 false 后即可允许手动编辑。实际绘制仍受[多网格帧采样](../docs/architecture/Overview.md#权重与绘制)约束。逐键隔离的失败分类、控制状态的可见性和缺少绘制时的恢复风险见[审查记录](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md#6-需求与正确性审查)。
 

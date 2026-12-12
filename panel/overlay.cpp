@@ -11,6 +11,7 @@
 #include "QueueDiscovery.hpp"
 #include "View.hpp"
 #include "PanelLayout.hpp"
+#include "../facial_expression/native/FacePoseCapture.hpp"
 #include <filesystem>
 #include <stdexcept>
 
@@ -116,6 +117,8 @@ struct Renderer {
 constexpr GUID panelQueueTag{0xb958d735,0x9927,0x4f2c,{0xa0,0x9f,0xc9,0x3a,0xb4,0x70,0x34,0x7d}};
 struct State {
     Input input;Renderer renderer{input};std::array<safetyhook::InlineHook,9> hooks;QueueDiscovery discovery;
+    native::FacePoseCapture capture;
+    native::PoseUpdate sample{};
     std::atomic<IDXGISwapChain*> active=nullptr;ComPtr<ID3D12CommandQueue> queue;
     std::atomic_uintptr_t queueAddress=0;
     std::atomic<const char*> bindingRoute="none";std::atomic_uint64_t creations=0,unmatchedPresents=0;
@@ -123,6 +126,7 @@ struct State {
     std::atomic_uint64_t presents=0,drawn=0,busy=0,resizes=0;
     void Disable(const char* reason) {
         error=reason;input.available=false;input.RequestClose();
+        if (renderer.view.expressions.wake) SetEvent(renderer.view.expressions.wake);
     }
 };
 State* state=nullptr;
@@ -245,13 +249,48 @@ bool Install(HINSTANCE module){
     for(auto& hook:state->hooks)if(!hook.enable())return false;
     state->input.available=true;return true;
 }
+void RunExpressions() {
+    auto& view = state->renderer.view;
+    auto& expressions = view.expressions;
+    bool attempted = false;
+    DWORD delay = INFINITE;
+    while (WaitForSingleObject(expressions.wake, delay) != WAIT_FAILED) {
+        bool install = false;
+        {
+            std::scoped_lock lock(state->input.gui);
+            const bool available = state->input.available.load();
+            if (!view.connected) {
+                if (!available) return;
+                view.connected = view.preview.api.connect(GetModuleHandleW(L"MHWI-BlendShape.dll"));
+                if (!view.connected) continue;
+            }
+            const bool active = expressions.update(view.preview.api, state->capture, state->sample, available);
+            if (available && view.refresh) view.refreshPreview();
+            if (!available && !active) return;
+            delay = active ? 8 : INFINITE;
+            install = !attempted && expressions.session->Last().status.has_value();
+        }
+        // First eligible target only. Image validation and hook installation must
+        // not hold the GUI mutex. The pinned State owns the hooks until exit.
+        if (install) {
+            attempted = true;
+            const auto image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            const bool installed = state->capture.Install(image);
+            std::scoped_lock lock(state->input.gui);
+            expressions.installFailed = !installed;
+        }
+    }
+}
 DWORD WINAPI Worker(void* value){
     HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN|GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,reinterpret_cast<LPCWSTR>(&Worker),&pinned))return 1;
     wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);const auto path=std::filesystem::path(executable);
     if(_wcsicmp(path.filename().c_str(),L"MonsterHunterWorld.exe"))return 2;
     state=new State;
     try {
-        if (!Install(static_cast<HINSTANCE>(value))) state->Disable("hook_install_failed");
+        auto& expressions = state->renderer.view.expressions;
+        expressions.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!expressions.wake || !Install(static_cast<HINSTANCE>(value))) state->Disable("hook_install_failed");
+        else RunExpressions();
     } catch (...) {
         state->Disable("bootstrap_failed");
     }

@@ -1,6 +1,7 @@
 #pragma once
 #include "../mapping/Mapping.hpp"
 #include "../../runtime/include/equipment_api.h"
+#include <chrono>
 
 namespace facial_expression::execution {
 
@@ -15,6 +16,20 @@ struct EquipmentApi {
     decltype(&MHWI_SetEquipmentKeys) write;
 };
 
+struct Diagnostics {
+    std::optional<native::PoseStatus> status;
+    uint64_t sequence{};
+    geometry::EyeMeasurements eyes{};
+    geometry::MouthMeasurements mouth{};
+    semantic::Signals signals{};
+};
+
+struct Timing {
+    using Clock = std::chrono::steady_clock;
+    Clock::duration latest{}, evaluate{}, submit{};
+    unsigned polls{}, samples{}, batches{};
+};
+
 class Session {
     struct Entry {
         mapping::Binding binding;
@@ -23,12 +38,15 @@ class Session {
         uint32_t key{};
         std::optional<float> original;
         float applied = -1;
+        mapping::Result mapped{};
+        bool readFailed{}, writeFailed{};
 
         void Stop() { if (original) restoring = true; }
         void Release() {
             original.reset();
             restoring = false;
             applied = -1;
+            readFailed = writeFailed = false;
         }
     };
     struct Mesh {
@@ -58,6 +76,20 @@ class Session {
     uint64_t seen{};
     native::FaceIdentity source{};
     native::AppearanceContext appearance{};
+    Diagnostics diagnostics{};
+    Timing* timing{};
+
+    auto Start() const { return timing ? Timing::Clock::now() : Timing::Clock::time_point{}; }
+
+    int Write(const MHWI_EquipmentWrite* batch, uint32_t count, uint32_t* part) {
+        const auto begin = Start();
+        const int result = api.write(batch, count, part);
+        if (timing) {
+            timing->submit += Timing::Clock::now() - begin;
+            ++timing->batches;
+        }
+        return result;
+    }
 
     auto Find(const mapping::Target& target) {
         return std::find_if(entries.begin(), entries.end(),
@@ -133,11 +165,13 @@ class Session {
             const bool allowed = enabled && e.selected && e.handle && eligible(target, e.wear, e.handle);
             if (!allowed) e.Stop();
             const bool active = allowed && !e.restoring;
+            if (!active || !e.active) e.mapped = {};
             dirty |= active != e.active;
             e.active = active;
             any |= active;
         }
         if (dirty) {
+            diagnostics = {};
             mapping::Profile active;
             for (const auto& e : entries) if (e.active) active.Bind(e.binding);
             request = active.RequiredSignals();
@@ -149,6 +183,7 @@ class Session {
 
     static void Accept(const Pending& p) {
         auto& e = *p.entry;
+        e.writeFailed = false;
         if (e.restoring) e.Release();
         else {
             e.original = p.original;
@@ -164,7 +199,7 @@ class Session {
             bool failed = false;
             const auto removed = std::erase_if(pending, [&](const Pending& p) {
                 if (p.entry->binding.target.part != part) return false;
-                if (api.write(&p.write, 1, nullptr) == MHWI_GROUP_ACCEPTED) Accept(p);
+                if (Write(&p.write, 1, nullptr) == MHWI_GROUP_ACCEPTED) Accept(p);
                 else failed = true;
                 return true;
             });
@@ -174,7 +209,7 @@ class Session {
             writes.clear();
             for (const auto& p : pending) writes.push_back(p.write);
             uint32_t part = MHWI_EQUIPMENT_SLOTS;
-            const int result = api.write(writes.data(), static_cast<uint32_t>(writes.size()), &part);
+            const int result = Write(writes.data(), static_cast<uint32_t>(writes.size()), &part);
             if (result == MHWI_GROUP_ACCEPTED) {
                 for (const auto& p : pending) Accept(p);
                 return;
@@ -197,8 +232,9 @@ class Session {
             const auto mesh = e.binding.target.mesh;
             float value{};
             if (signals && e.active) {
-                const auto result = mapping::Evaluate(e.binding, *signals);
-                if (result.status == semantic::Status::Valid) value = static_cast<float>(result.weight);
+                e.readFailed = e.writeFailed = false;
+                e.mapped = mapping::Evaluate(e.binding, *signals);
+                if (e.mapped.status == semantic::Status::Valid) value = static_cast<float>(e.mapped.weight);
                 else {
                     e.Stop();
                     if (!e.restoring) continue;
@@ -206,19 +242,28 @@ class Session {
             } else if (!e.restoring) continue;
             float original{};
             if (e.original) original = *e.original;
-            else if (!api.weight(e.handle, mesh, e.key, &original)) continue;
+            else {
+                e.readFailed = !api.weight(e.handle, mesh, e.key, &original);
+                if (e.readFailed) continue;
+            }
             if (e.restoring) value = original;
             changed |= e.restoring || e.applied != value;
             pending.push_back({&e, {e.handle, mesh, e.key, value}, original});
         }
-        if (changed) Submit();
+        if (changed) {
+            for (const auto& p : pending) p.entry->writeFailed = true;
+            Submit();
+        }
         pending.clear();
         std::erase_if(entries, [](const Entry& e) { return !e.selected && !e.original; });
         if (!HasControl()) hasSource = false;
     }
 
     void StopAll() {
-        for (auto& e : entries) e.Stop();
+        for (auto& e : entries) {
+            e.Stop();
+            e.mapped = {};
+        }
         hasSource = false;
     }
 
@@ -226,6 +271,9 @@ public:
     explicit Session(EquipmentApi equipment) : api(equipment) {}
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
+
+    auto Entries() const { return std::span<const Entry>(entries); }
+    const Diagnostics& Last() const { return diagnostics; }
 
     mapping::BindResult Bind(mapping::Binding binding) {
         auto it = Find(binding.target);
@@ -237,6 +285,7 @@ public:
             else {
                 it->selected = true;
                 it->binding = std::move(binding);
+                it->mapped = {};
             }
             dirty = true;
         }
@@ -272,28 +321,49 @@ public:
     // One capture instance per session. The caller owns the PoseUpdate scratch
     // and supplies the current mesh eligibility, independent of the key name.
     template<class Capture, class PoseUpdate, class Eligible>
-    void Update(Capture& capture, PoseUpdate& update, Eligible&& eligible) {
-        if (entries.empty() || (!enabled && !HasControl())) return;
-        if (!Refresh(eligible)) return Apply(nullptr);
+    void Update(Capture& capture, PoseUpdate& update, Eligible&& eligible, Timing* counters = nullptr) {
+        timing = counters;
+        if (entries.empty() || (!enabled && !HasControl())) {
+            diagnostics = {};
+            return;
+        }
+        if (!Refresh(eligible)) {
+            diagnostics = {};
+            return Apply(nullptr);
+        }
         using native::PoseStatus;
         update.frame.sequence = 0;
+        const auto begin = Start();
         const auto status = capture.Latest(seen, update);
+        if (timing) {
+            timing->latest += Timing::Clock::now() - begin;
+            ++timing->polls;
+        }
+        diagnostics.status = status;
         const auto& sample = update.frame;
+        diagnostics.sequence = sample.sequence;
         const bool fresh = sample.sequence > seen;
         seen = std::max(seen, sample.sequence);
         if (status == PoseStatus::NoUpdate) return Apply(nullptr);
         if ((status != PoseStatus::Ready && status != PoseStatus::Partial) ||
             (hasSource && (source != sample.source || appearance != sample.appearance))) {
             StopAll();
+            diagnostics = {status, sample.sequence};
             return Apply(nullptr);
         }
         if (!fresh) return Apply(nullptr);
         source = sample.source;
         appearance = sample.appearance;
         hasSource = true;
-        const auto signals = semantic::Evaluate(request, geometry::EvaluateMouth(update.standard, need.mouth),
-                                               geometry::EvaluateEyes(update.standard, need.eyes));
-        Apply(&signals);
+        const auto evaluation = Start();
+        diagnostics.mouth = geometry::EvaluateMouth(update.standard, need.mouth);
+        diagnostics.eyes = geometry::EvaluateEyes(update.standard, need.eyes);
+        diagnostics.signals = semantic::Evaluate(request, diagnostics.mouth, diagnostics.eyes);
+        if (timing) {
+            timing->evaluate += Timing::Clock::now() - evaluation;
+            ++timing->samples;
+        }
+        Apply(&diagnostics.signals);
     }
 };
 

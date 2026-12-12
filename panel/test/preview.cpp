@@ -1,6 +1,31 @@
 // Run the panel against the same equipment API implementation as the offline host.
+#include "../../facial_expression/mapping/Mapping.hpp"
 #include "../../runtime/test/equipment_api_host.h"
 #include "../View.hpp"
+
+namespace n = facial_expression::native;
+namespace m = facial_expression::mapping;
+namespace g = facial_expression::geometry;
+
+struct Sample {
+    n::FaceFrame frame{};
+    n::StandardFacePose standard{};
+};
+
+struct Source {
+    uint64_t sequence{};
+    unsigned calls{};
+    n::PoseStatus Latest(uint64_t seen, Sample& sample) {
+        ++calls;
+        sample.frame.sequence = sequence;
+        return n::CheckFaceFrame(sample.frame, n::PoseStatus::Ready, {}, {}, seen, 0, 100);
+    }
+};
+
+static bool reject;
+static int writeBatch(const MHWI_EquipmentWrite* writes, uint32_t count, uint32_t* part) {
+    return reject ? MHWI_GROUP_REJECTED : MHWI_SetEquipmentKeys(writes, count, part);
+}
 
 int wmain(int argc, wchar_t** argv) {
     assert(argc == 3); // packed index, fresh working directory
@@ -62,10 +87,68 @@ int wmain(int argc, wchar_t** argv) {
     view.connected = true;
     view.part = MHWI_WAIST;
     view.mesh = 1;
-    view.preview = preview;
+    view.preview.api = preview.api;
+    view.preview.api.write = writeBatch;
+    view.refreshPreview();
+    auto& state = view.expressions;
+    Source source;
+    Sample sample;
+    for (const auto& bone : g::bones) {
+        sample.standard.pose.functions[bone.function] = bone.index;
+        auto& local = sample.standard.pose.bones[bone.index];
+        local.function = bone.function;
+        local.parent = bone.parentSlot == 255 ? n::noParent : g::bones[bone.parentSlot].index;
+        local.rotation[3] = 1;
+        local.scale = {1, 1, 1};
+        local.valid = n::completeTransform;
+        sample.standard.chainComplete[bone.index] = 1;
+    }
+    auto tick = [&](bool available = true) { return state.update(view.preview.api, source, sample, available); };
+    state.enumerate = true;
+    assert(!tick());
+    const m::Target lid{MHWI_WAIST, 1, model, "加宽"}, mouth{MHWI_WAIST, 0, model, "眉"};
+    auto& session = *state.session;
+    state.post([&] {
+        state.enable(true);
+        assert(session.Bind({lid, m::Rule::BlinkLeft, .375}) == m::BindResult::Added);
+        assert(session.Bind({mouth, m::Rule::MouthOpen}) == m::BindResult::Added);
+    });
+    assert(tick() && source.calls == 0);
+    state.slots[MHWI_WAIST].confirmed = {0, 1};
+    state.measure = true;
+    ++source.sequence;
+    assert(tick() && session.Controls(view.wear, lid) && session.Controls(view.wear, mouth));
+    assert(session.Last().sequence == 1 && state.counters.samples == 1 && state.counters.batches == 1);
+    const auto& signals = session.Last().signals;
+    assert(session.Entries()[1].mapped.weight == std::min(signals.jawOpen.value, signals.lipOpen.value));
+    const float driven = float(signals.blinkLeft.value * .375);
+    view.edit(1, .9f);
+    view.edit(0, .3f);
+    assert(tick() && state.counters.samples == 1 && state.counters.batches == 1);
+    assert(view.preview.read(1, weight) && weight == driven);
+    assert(view.preview.read(0, weight) && weight == .3f);
+    std::puts("PASS mesh approval, multi-target mapping, duplicate pose, manual lock and independent key");
+    state.post([&] { state.enable(false); });
+    reject = true;
+    assert(tick() && session.Entries()[0].restoring && session.Entries()[0].writeFailed);
+    reject = false;
+    view.edit(1, .1f);
+    assert(!tick() && !session.HasControl());
+    assert(std::strstr(view.notice, "待恢复"));
+    assert(view.preview.read(1, weight) && weight == .8f);
+    view.edit(1, .4f);
+    assert(!tick() && view.preview.read(1, weight) && weight == .4f);
+    state.enable(true);
+    ++source.sequence;
+    assert(tick() && session.HasControl());
+    assert(!tick(false) && view.preview.read(1, weight) && weight == .4f);
+    std::puts("PASS failed restore retains lock after disable, retry, manual edit and controlled stop");
+    view.edit(1, .8f);
+    assert(!tick());
     fixture("1\n\"加宽\" all 3 0 0\nend\n");
     assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation, 1) == MHWI_PREVIEW_LOADED);
     view.edit(0, .2f);
+    assert(!tick());
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 0, &weight) && weight == .8f);
 
@@ -78,6 +161,7 @@ int wmain(int argc, wchar_t** argv) {
     io.Fonts->GetTexDataAsRGBA32(&pixels, &width, &height);
     auto expectStaleNotice = [&](const char* filename) {
         const auto transcript = dir / filename;
+        view.refreshPreview();
         ImGui::NewFrame();
         ImGui::SetNextWindowSize(ImVec2(850, 600));
         ImGui::Begin("preview");
@@ -91,12 +175,46 @@ int wmain(int argc, wchar_t** argv) {
         assert(text.find("选择已过期，请重新选择目标。") != std::string::npos);
     };
     expectStaleNotice("after-reload.txt");
+    // Exercise the real widgets with ImGui input and the worker command queue.
+    state.enumerate = true;
+    assert(!tick() && state.slots[MHWI_WAIST].confirmed.size() == 2);
+    auto page = [&](bool picker) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize(ImVec2(850, 600));
+        ImGui::Begin("expressions");
+        const auto origin = ImGui::GetCursorScreenPos();
+        if (picker) morphgui::expressionCombo(state, m::Rule::BlinkRight);
+        else morphgui::expressionPage(state);
+        ImGui::End();
+        ImGui::Render();
+        tick();
+        return origin;
+    };
+    auto click = [&](bool picker) {
+        const auto pos = page(picker);
+        io.AddMousePosEvent(pos.x + 6, pos.y + 6);
+        page(picker);
+        io.AddMouseButtonEvent(0, true);
+        page(picker);
+        io.AddMouseButtonEvent(0, false);
+        page(picker);
+    };
+    click(false);
+    assert(state.enabled);
+    click(false);
+    assert(!state.enabled);
+    click(true);
+    assert(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+    std::puts("PASS ImGui toggle, target picker and same-wear mesh approval after reload");
     equip(0x650000, "pl/f_equip/pl001_0000/wst/mod/f_wst001_0000.mod3", {1}, MHWI_WAIST);
-    view.edit(1, .2f);
+    view.edit(0, .2f);
+    assert(!tick());
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && waist.mesh_count == 1);
     uint32_t count = 99;
     assert(MHWI_EquipmentMesh(waist.generation, 0, &count) && !count);
     expectStaleNotice("after-wear.txt");
+    state.enumerate = true;
+    assert(!tick() && state.slots[MHWI_WAIST].confirmed.empty());
     ImGui::DestroyContext();
     std::puts("PASS rejected edit remains visible after external reload or changing to gear with no keys");
 }

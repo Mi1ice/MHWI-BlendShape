@@ -2,7 +2,7 @@
 
 ## 架构图
 
-原生数据、几何特征、语义信号、表情映射和执行适配五层均已实现。原生采集由独立探针在游戏内验证。从标准姿态到 Runtime 请求的链路已在独立宿主通过离线验收，并用 WARP 核对实际资产的绘制。正式 Panel 尚未接入，新版自动表情尚未实机验收。[验证范围与复现](../../facial_expression/README.md#验证范围与复现)
+原生数据、几何特征、语义信号、表情映射和执行适配五层均已实现。原生采集由独立探针在游戏内验证。从标准姿态到 Runtime 请求的链路已在独立宿主通过离线验收，并用 WARP 核对实际资产的绘制。正式 Panel 已接入，新版自动表情尚未实机验收。[验证范围与复现](../../facial_expression/README.md#验证范围与复现)
 
 下图展示数据流。虚线表示尚未接入的路径。
 
@@ -26,13 +26,13 @@ flowchart LR
 | 几何特征层（Feature Extractor） | 当前标准姿态、测量请求与固定参考数据 | 左右睑隙、齿间距、下颌开向角、中央唇隙及逐项状态 |
 | 语义信号层（Semantic Signal Engine） | 信号请求、同一标准姿态的几何测量及逐项状态 | `RequiredGeometry` 给出测量请求，`Evaluate` 返回 `jawOpen`、`lipOpen`、`blink.L`、`blink.R` 各自的状态与强度 |
 | 表情映射层（Expression Profile） | 显式绑定与同一次求值的语义信号 | `RequiredSignals` 合并请求，`Evaluate` 逐键返回状态与有效权重 |
-| 执行适配（独立宿主） | 经授权的目标集合、当前穿戴与选择句柄、待写权重 | 整组请求结果与待释放记录 |
+| 执行适配（Panel 或独立宿主） | 经授权的目标集合、当前穿戴与选择句柄、待写权重 | 整组请求结果与待释放记录 |
 
 ## 当前实现
 
 ### 原生数据与输入准入
 
-独立研究探针在原生面部更新的 CPU 矩阵入口采集局部姿态，用同次更新的外观端点、已配对过渡缓存和混合系数求得标准动态姿态。输出保留骨骼身份、父子关系、局部平移／旋转／比例、来源和时序、逐分量有效位及父链覆盖。 [采集实现](../../facial_expression/native/FacePoseCapture.hpp) · [标准化实现](../../facial_expression/native/FaceAppearance.hpp)
+Panel 与独立研究探针使用同一采集实现，在原生面部更新的 CPU 矩阵入口采集局部姿态，用同次更新的外观端点、已配对过渡缓存和混合系数求得标准动态姿态。输出保留骨骼身份、父子关系、局部平移／旋转／比例、来源和时序、逐分量有效位及父链覆盖。 [采集实现](../../facial_expression/native/FacePoseCapture.hpp) · [标准化实现](../../facial_expression/native/FaceAppearance.hpp)
 
 [执行会话](../../facial_expression/execution/Session.hpp)通过 `FacePoseCapture::Latest` 的返回值判断能否使用同次更新的 `standard`。只有 `Ready` 或 `Partial` 且序号更新时才可能求值。来源或外观变化时，先停止旧驱动并处理恢复。几何层只接收标准姿态和请求。
 
@@ -58,4 +58,6 @@ flowchart LR
 
 [Session](../../facial_expression/execution/Session.hpp) 每轮先核对穿戴、选择句柄、键目录与宿主确认的网格资格，再按活跃绑定合并信号和测量请求。多个目标共享同一次姿态求值。普通写入失败后等待下一份有效新姿态。`NoUpdate` 不重放普通请求，仍可提交恢复项。
 
-会话按键保存接管前的请求值。首次写入获接受后接管，恢复写入获接受后释放。确认换装或删键时作废旧记录。多网格绘制仍可能等待整组就绪。手动编辑互斥由宿主执行，当前 Panel 直接调用装备 C API。[接管与恢复规则](../standards/FacialExpression.md#117-权重接管与恢复) · [帧采样](Overview.md#权重与绘制)
+会话按键保存接管前的请求值。首次写入获接受后接管，恢复写入获接受后释放。确认换装或删键时作废旧记录。多网格绘制仍可能等待整组就绪。
+
+[Panel 工作线程](../../panel/overlay.cpp) 串行执行[命令与会话更新](../../panel/Expressions.hpp)、手动编辑和重载。绘制端在 GUI 锁内读取状态并排队操作，工作线程在写入前按当前穿戴复核控制权。首次需要姿态时在锁外安装采集。隐藏窗口仅停止界面刷新，面板故障停用时继续尝试恢复。[接管与恢复规则](../standards/FacialExpression.md#117-权重接管与恢复) · [帧采样](Overview.md#权重与绘制)
