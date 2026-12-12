@@ -1,6 +1,6 @@
 # 自动表情模块
 
-模块从标准骨骼姿态按需计算几何测量、下颌与分唇、左右眼闭合强度及显式绑定目标的权重。自动提交尚未接入，Panel 只提供装备形态键手动预览。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
+模块从标准骨骼姿态按需计算几何测量、下颌与分唇、左右眼闭合强度及显式绑定目标的权重。执行适配已通过独立宿主的离线回归，正式 Panel 仍只提供手动预览。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
 
 ## 原生数据层
 
@@ -87,15 +87,34 @@ for (const auto& binding : profile.Bindings()) {
 
 同一信号可以绑定多个目标，每个目标只接受一条规则。模型可只绑定部分键。含下颌的完整张嘴键与独立下颌键若形变重叠，应择用。映射不读取目标目录、不保存接管前的权重、不写入 Runtime。
 
+## 执行适配层
+
+[execution::Session](execution/Session.hpp) 由单个普通工作线程持有。宿主从同一 Runtime 解析 `EquipmentApi` 的七项装备导出，准备一个已安装的 `FacePoseCapture` 和复用的 `PoseUpdate`。在同一线程处理配置编辑和手动写入，按需调用下列入口。
+
+```cpp
+facial_expression::execution::Session session(api);
+session.Bind(binding);  // 检查 BindResult，规则与 Profile 相同
+session.Enable(true);
+session.Update(capture, scratch, eligible);  // 活跃时每轮一次
+```
+
+`eligible(target, wear, handle)` 由宿主按当前穿戴、模型和网格用途判定。仅允许明确使用形态键表达局部表情的五部位装备 LOD 0 网格。自动控制不支持局部表情骨与形态键混用。没有通用蒙皮分类。绑定和找到同名键都不能替代这一判断。
+
+- 只对新鲜、同源的标准姿态求值。首次批写接受后保留原请求值。有效零继续控制。普通写失败等下一份新有效姿态，`NoUpdate` 不重放。关闭、解绑、资格撤销和输入失效会触发原值恢复。
+- 调用 `Unbind(target)` 或 `Enable(false)` 后继续更新。用 `HasControl()` 检查是否还有受控或待恢复项。恢复重试无需新姿态。穿戴暂不可查时保留记录，确认换装或删键后作废。异常退出无法保证恢复。
+- 同一宿主提交手动编辑前须核对当前选择并检查 `Controls(wear, target)`，返回 true 时拒绝编辑。后续正式 Panel 接入须遵守此约束。目前 Panel 和其他客户端仍可写共享请求值，验证时须保持同键单一写入方。
+
+[离线验证与限制](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md)覆盖真实装备接口宿主、归档回放和 WARP。尚未在游戏中运行新版自动控制。
+
 ## 验证范围与复现
 
 ### 无资源回归
 
-在产品仓根目录的 VS x64 开发者 PowerShell 中运行[下颌](test/jaw_open.cpp)、[左右眼](test/blink.cpp)、[分唇与联合规则](test/lip_open.cpp)和[目标绑定](test/mapping.cpp)四组测试。
+在产品仓根目录的 VS x64 开发者 PowerShell 中运行[下颌](test/jaw_open.cpp)、[左右眼](test/blink.cpp)、[分唇与联合规则](test/lip_open.cpp)、[目标绑定](test/mapping.cpp)和[执行重试](test/execution.cpp)五组测试。
 
 ```powershell
 New-Item -ItemType Directory -Force build/expression | Out-Null
-foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping') {
+foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping', 'execution') {
     cl.exe /nologo /MT /utf-8 /O2 /EHsc /std:c++latest /W4 /WX "facial_expression/test/$name.cpp" "/Fobuild/expression/$name.obj" "/Febuild/expression/$name.exe"
     if ($LASTEXITCODE) { throw "compile $name" }
     & "./build/expression/$name.exe"
