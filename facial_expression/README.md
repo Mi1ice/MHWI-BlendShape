@@ -39,39 +39,21 @@ const auto mouth = g::EvaluateMouth(update.standard, {true, true, true});
 ```cpp
 namespace s = facial_expression::semantic;
 namespace g = facial_expression::geometry;
-constexpr s::Request request{true, true, true};
+constexpr s::Request request{true, true, true, true};
 constexpr auto need = s::RequiredGeometry(request);
 const auto signals = s::Evaluate(request, g::EvaluateMouth(update.standard, need.mouth),
                                  g::EvaluateEyes(update.standard, need.eyes));
 ```
 
-逐项检查 `signals.jawOpen`、`signals.blinkLeft` 和 `signals.blinkRight`，仅在 `status == s::Status::Valid` 时读取 `value`，包括有效的 0。未请求为 `NotRequested`，缺项或骨链不完整为 `Unavailable`，身份错配、退化或非有限输入为 `Invalid`。两类故障并存时返回 `Invalid`。
+逐项检查 `signals.jawOpen`、`signals.blinkLeft`、`signals.blinkRight` 和 `signals.lipOpen`，仅在 `status == s::Status::Valid` 时读取 `value`，包括有效的 0。未请求为 `NotRequested`，缺少对应标定为 `Unsupported`，缺项或骨链不完整为 `Unavailable`，身份错配、退化或非有限输入为 `Invalid`。两类故障并存时返回 `Invalid`。
 
 `blink.L/R` 采用 [C2](../docs/standards/FacialExpression.md#86-左右眼闭合强度)。每侧仅依赖自身的 `innerMm`、`centerMm`、`outerMm`，不读取 `meanMm`。任一点不可用只影响对应侧。已接受 Action 107 右眼开眼末步变化量 0.034966 低于研究门槛 0.04 的偏差。实机需关注微小残隙饱和、近似姿态的强度分歧及眯眼歧义。[迁移回归与原始失败记录](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-03A.md)
 
 `jawOpen` 采用 [linearOnset](../docs/standards/FacialExpression.md#85-下颌打开强度)，只需齿间距和开向角。计算不读唇隙、历史或目标键。低角度大位移饱和端点缺少独立验证，部分回闭过渡可能短暂保持 1。牙列位移和下巴运动冲突时，输出可能无法反映预期的开合强度。当前只验证了女性参考域的离线回放。
 
-在正式仓根目录的 VS x64 开发者 PowerShell 中运行[下颌](test/jaw_open.cpp)和[眼睑](test/blink.cpp)回归，无需游戏资源。
+`lipOpen` 只表示中央分唇程度。单独请求 `{false, false, false, true}` 时仅测中央唇隙。原有三项初始化仍保持分唇关闭。事件槽 `co03-4:89` 闭唇时 `lipOpen` 约为 0.000944，下颌和完整张嘴键均为 0。验收保留这一偏差和原标定端点。[分唇标定](../docs/standards/FacialExpression.md#87-中央分唇强度)
 
-```powershell
-New-Item -ItemType Directory -Force build/expression | Out-Null
-cl.exe /nologo /MT /utf-8 /O2 /EHsc /std:c++latest /W4 /WX facial_expression/test/jaw_open.cpp /Fobuild/expression/jaw_open.obj /Febuild/expression/jaw_open.exe
-if ($LASTEXITCODE) { throw 'compile jaw_open' }
-& ./build/expression/jaw_open.exe
-if ($LASTEXITCODE) { throw 'jaw_open regression' }
-cl.exe /nologo /MT /utf-8 /O2 /EHsc /std:c++latest /W4 /WX facial_expression/test/blink.cpp /Fobuild/expression/blink.obj /Febuild/expression/blink.exe
-if ($LASTEXITCODE) { throw 'compile blink' }
-& ./build/expression/blink.exe
-if ($LASTEXITCODE) { throw 'blink regression' }
-```
-
-迁移回归保留了 [60,160 帧下颌结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-02C.md)和 [240,574 个单眼结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-03A.md)的逐项对照。数值一致性与语义验收分别记录。
-
-### 中央分唇
-
-`lipOpen` 为请求与输出的第四项，默认关闭。上例仍只请求三路。单独请求 `{false, false, false, true}` 时仅需中央唇隙。见[分唇标定](../docs/standards/FacialExpression.md#87-中央分唇强度)。新增信号保留了事件槽 co03-4:89 的闭唇偏差 0.000944，该帧完整张嘴为 0。
-
-## 表情映射
+## 表情映射层
 
 [Mapping.hpp](mapping/Mapping.hpp) 中的 `Profile` 保存显式绑定。示例假定已有目标原路径 `model` 和同次准入的标准姿态，沿用上文的 `s` 与 `g`。
 
@@ -93,11 +75,43 @@ for (const auto& binding : profile.Bindings()) {
 
 按部位、LOD 0 子网格序号、模型原路径和 UTF-8 键名绑定。示例中的目录仅为历史样例。调用方需检查 `Bind` 的 `Added`、`Duplicate`、`Conflict` 或 `Invalid`。已存在的目标不会被覆盖，更换规则先 `Unbind`，编辑后重新取得只读视图和请求。绑定不代表目标通过装备准入。
 
-`BlinkLeft`、`BlinkRight`、`JawOpen`、`LipOpen` 直接取同名语义。完整张嘴 `MouthOpen` 在下颌与唇均有效时取小值，失效按 Invalid、Unsupported、Unavailable、NotRequested 顺序报告。每键独立乘以 `peak`，取值 (0,1]，默认 1。模型可只绑定部分键。含下颌的完整张嘴键与独立下颌键若形变重叠，应择用。映射不读取目标目录、不持有执行权重、不写入 Runtime。
+| 映射规则 | 所需信号 | 峰值为 1 时的目标权重 |
+| --- | --- | --- |
+| `BlinkLeft` | `blink.L`（角色左眼） | `signals.blinkLeft.value` |
+| `BlinkRight` | `blink.R`（角色右眼） | `signals.blinkRight.value` |
+| `JawOpen` | `jawOpen` | 下颌强度 |
+| `LipOpen` | `lipOpen` | 中央分唇强度 |
+| `MouthOpen` | `jawOpen` 与 `lipOpen` | 两项有效强度的较小值 |
 
-在上述开发者环境中，按同样选项编译运行 [lip_open.cpp](test/lip_open.cpp) 与 [mapping.cpp](test/mapping.cpp)。研究仓的 `./tools/FacialExpressionRe/ExpressionMappingLayer/run.ps1 test` 可一次运行四个测试。[统一回放与已知限制](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExpressionMappingLayer-results.md)
+每键先检查所有依赖，再把表中结果乘以该键的 `peak`，取值 (0,1]，默认 1。仅当 `result.status == s::Status::Valid` 时读取 `result.weight`，包括有效零。联合规则遇到多种失效时按 `Invalid`、`Unsupported`、`Unavailable`、`NotRequested` 的顺序报告。
+
+同一信号可以绑定多个目标，每个目标只接受一条规则。模型可只绑定部分键。含下颌的完整张嘴键与独立下颌键若形变重叠，应择用。映射不读取目标目录、不保存接管前的权重、不写入 Runtime。
 
 ## 验证范围与复现
+
+### 无资源回归
+
+在产品仓根目录的 VS x64 开发者 PowerShell 中运行[下颌](test/jaw_open.cpp)、[左右眼](test/blink.cpp)、[分唇与联合规则](test/lip_open.cpp)和[目标绑定](test/mapping.cpp)四组测试。
+
+```powershell
+New-Item -ItemType Directory -Force build/expression | Out-Null
+foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping') {
+    cl.exe /nologo /MT /utf-8 /O2 /EHsc /std:c++latest /W4 /WX "facial_expression/test/$name.cpp" "/Fobuild/expression/$name.obj" "/Febuild/expression/$name.exe"
+    if ($LASTEXITCODE) { throw "compile $name" }
+    & "./build/expression/$name.exe"
+    if ($LASTEXITCODE) { throw "$name regression" }
+}
+```
+
+在并排的研究仓也可以运行 `./tools/FacialExpressionRe/ExpressionMappingLayer/run.ps1 test`，调用同一组测试。
+
+### 表情映射与四路信号
+
+产品提交 `44ec6ee` 已通过离线验收。对 58,378 份原动作、1,782 份事件动画和 61,909 份实机归档姿态逐一核对 16 种请求，原三路状态及有效值与扩展前逐项相同。八键纯映射耗时中位数为 20 ns，从标准姿态按绑定请求到八键输出为 1.834 µs。两项均为离线批量计时，未包含采集、装备解析、写入和绘制。
+
+闭唇且开颌的 14 个明确样本全部来自 Action 328，完整张嘴权重均为 0。104:679 的下颌证据有歧义，完整键仍输出约 0.325，目标观感尚未实机确认。[映射验收、反例与复现](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExpressionMappingLayer-results.md)
+
+### 上游分层验证
 
 原生数据层由研究仓的 `MHWI-NativeFacePoseProbe.dll` 独立验证。历史实机验收覆盖 Steam Build 15539686、本地女性基础脸 `f_face000` 的受测外观、待机和原生动画过渡。 [原生数据层验收](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/NativeDataLayer.md)
 
@@ -107,6 +121,6 @@ for (const auto& binding : profile.Bindings()) {
 
 在研究仓备好原版资源索引、归档、NumPy 和固定版动画工具后，运行 `./tools/FacialExpressionRe/GeometricFeatureLayer/validation/run.ps1`。脚本和数据保存在研究仓本地。 [几何特征层验收](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/GeometricFeatureLayer.md) · [验证结果与复现条件](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-04.md#6-复现)
 
-语义信号层于 2026-12-12 通过离线验收。正式仓 `9056c78` 在上述 120,287 份姿态上逐一核对 8 种请求组合，11 项几何测量值均与基线一致。另对 44,546 对归档样本核验同外观重复、跨外观和原生过渡表现。下颌另有 5 个事件动画槽的 1,782 帧验证，未用于眼睑语义评分。
+首批三路语义信号于 2026-12-12 通过离线验收。正式仓 `9056c78` 在上述 120,287 份姿态上逐一核对 8 种请求组合，11 项几何测量值均与基线一致。另对 44,546 对归档样本核验同外观重复、跨外观和原生过渡表现。下颌另有 5 个事件动画槽的 1,782 帧验证，未用于眼睑语义评分。
 
-三路组合路径从生成测量请求到返回强度，离线单次计时中位数为 1.4 µs。复测仍有原因未明的孤立峰值。目标模型表情效果和游戏内性能尚未验证。 [统一验证与复现](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md) · [扩展流程与实机关注项](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md#5-扩展性和后续实机关注项)
+迁移时分别对照了 [60,160 帧下颌结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-02C.md)和 [240,574 个单眼结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-03A.md)。该阶段的三路组合路径从生成测量请求到返回强度，离线单次计时中位数为 1.4 µs。复测仍有原因未明的孤立峰值。目标模型表情效果和游戏内性能尚未验证。 [统一验证与复现](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md) · [扩展流程与实机关注项](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md#5-扩展性和后续实机关注项)

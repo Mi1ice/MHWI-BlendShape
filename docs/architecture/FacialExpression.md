@@ -2,7 +2,7 @@
 
 ## 架构图
 
-当前已验收原生数据层、几何特征层和语义信号层。新增的中央分唇信号及显式映射已完成离线回归。验证范围见[模块说明](../../facial_expression/README.md#验证范围与复现)。图中实线表示当前数据流，虚线表示尚未接入的自动控制路径。
+原生数据、几何特征、语义信号和表情映射四层均已验收。原生采集有独立探针实机证据，从标准姿态到逐键权重的验证限于离线计算与归档回放。[验证范围与复现](../../facial_expression/README.md#验证范围与复现)。图中实线表示已实现的数据流，虚线表示尚未接入的路径。
 
 ```mermaid
 flowchart LR
@@ -10,7 +10,8 @@ flowchart LR
     N -->|标准骨骼姿态| F["几何特征层（Feature Extractor）"]
     F -->|逐项有效的几何量| S["语义信号层（Semantic Signal Engine）"]
     U["可选上游记录（独立验身）"] -.-> S
-    S --> M["显式表情映射（Expression Profile）"]
+    S -->|同一次求值的四路状态与强度| M["显式表情映射（Expression Profile）"]
+    B["目标、规则与峰值"] --> M
     T["目标模型身份、有效蒙皮、键目录"] -.-> G["驱动资格与绑定所有权"]
     M -.-> G
     G -.-> A["Execution Adapter"]
@@ -22,8 +23,8 @@ flowchart LR
 | 原生数据层（Native Pose Provider） | Build、当前本地玩家、真实与辅助模型、映射、外观、读取前后身份 | 标准骨骼姿态、有效范围与帧元数据 |
 | 几何特征层（Feature Extractor） | 当前标准姿态、测量请求与固定参考数据 | 左右睑隙、齿间距、下颌开向角、中央唇隙及逐项状态 |
 | 语义信号层（Semantic Signal Engine） | 信号请求、同一标准姿态的几何测量及逐项状态 | `RequiredGeometry` 给出测量请求，`Evaluate` 返回 `jawOpen`、`lipOpen`、`blink.L`、`blink.R` 各自的状态与强度 |
-| Expression Profile | 同一次求值的语义信号与显式绑定 | 逐键状态及有效目标权重 |
-| Execution Adapter | 经授权的目标集合、当前穿戴与选择句柄、待写权重 | 整组请求结果与待释放记录 |
+| 表情映射层（Expression Profile） | 显式绑定与同一次求值的语义信号 | `RequiredSignals` 合并请求，`Evaluate` 逐键返回状态与有效权重 |
+| 执行适配（尚未接入） | 经授权的目标集合、当前穿戴与选择句柄、待写权重 | 整组请求结果与待释放记录 |
 
 ## 当前实现
 
@@ -47,8 +48,10 @@ flowchart LR
 
 ### 表情映射
 
-[Mapping.hpp](../../facial_expression/mapping/Mapping.hpp) 的 `Profile` 按绑定合并语义请求。调用方以同一帧的 `Signals` 逐项求值。左右眼、下颌和分唇可直接映射。完整张嘴键同时需要下颌与分唇，两项有效才取较小值。绑定只持有目标描述和规则。未绑定不输出，已绑定且失效返回状态，有效零返回权重 0。
+[Mapping.hpp](../../facial_expression/mapping/Mapping.hpp) 的 `Profile` 保存目标、规则与峰值。每次编辑后，调用方先用 `Profile::RequiredSignals()` 合并语义请求，再用 `semantic::RequiredGeometry` 确定测量项。空表不请求任何信号。求值时，同一份 `Signals` 可供多个目标复用。[调用示例](../../facial_expression/README.md#表情映射层)
+
+例如，同时绑定独立下颌键与完整张嘴键时，缺少中央唇隙只会使完整张嘴键失效，独立下颌仍可输出。若分唇强度为有效零且下颌也有效，完整张嘴键输出 0。未绑定的键没有结果。
 
 ## 后续层级
 
-当前没有自动执行路径。目录核对、驱动资格、接管与恢复留待执行适配。Panel 仍直接调用装备 C API 提供手动读写与重载。 [总体架构](Overview.md) · [表情技术规范](../standards/FacialExpression.md)
+绑定成功仅表示配置已被接受。目标是否仍在当前穿戴的键目录中、网格是否允许自动驱动，都需在执行前另行核验。当前尚未接入自动接管、写入与恢复。Panel 仍直接调用装备 C API 提供手动读写与重载。 [总体架构](Overview.md) · [表情技术规范](../standards/FacialExpression.md)

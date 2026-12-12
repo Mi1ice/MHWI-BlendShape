@@ -191,9 +191,9 @@ ShapeKeySystem（SKS）作为重要的工程架构参考。
 
 未实现的信号不得作为已经验证的有效零值对外声明。
 
-眼睑与嘴部各自判定有效性。缺少嘴部输入时只恢复该通道控制的键，仍有效的眨眼可继续。左右强度保留各自的标定与不对称性，可以共用同一份经过核验的姿态。合并多路输出前必须确认属于同一来源玩家。身份冲突时恢复各通道控制的键，重新验明来源。
+左右眼、下颌和中央分唇分别判定有效性。合并多路输出前必须确认它们来自同一玩家的同一次姿态求值。失效只沿实际依赖传播。例如，分唇不可用时，分唇键和完整张嘴键均无有效权重，独立下颌键与眼睑键仍可正常求值。
 
-有效零正常提交，继续控制该键。来源暂不可用、未支持或身份失效时结束该通道的控制。仅在已经验证的同身份短暂阶段差异中允许有时限地沿用上一执行值，身份变化或期限届满即失效。重新接管需要当前身份下的新有效输入。
+以下为后续执行适配的要求。有效零正常提交，继续控制该键。来源暂不可用、未支持或身份失效时结束受影响目标的控制，按第 11.7 节恢复原权重。玩家身份冲突时须恢复各通道控制的键，重新验明来源。仅在已经验证的同身份短暂阶段差异中允许有时限地沿用上一执行值，身份变化或期限届满即失效。重新接管需要当前身份下的新有效输入。
 
 ### 8.3 信号命名
 
@@ -215,6 +215,7 @@ ShapeKeySystem（SKS）作为重要的工程架构参考。
 | eyeWide.L/R | 左右眼睁大 | eyeWideLeft/Right |
 | eyeSquint.L/R | 左右眼收窄、挤眼 | eyeSquintLeft/Right |
 | jawOpen | 下颌打开 | jawOpen |
+| lipOpen | 中央分唇 | 项目内部定义 |
 | mouthClose | 嘴唇主动闭合 | mouthClose |
 | smile.L/R | 左右嘴角上扬 | mouthSmileLeft/Right |
 | frown.L/R | 左右嘴角下拉 | mouthFrownLeft/Right |
@@ -470,7 +471,7 @@ Runtime 维护统一的请求权重。后续接入自动执行时，Facial Expre
 
 ## 16. 研究设想
 
-以下方向用于扩展已验证的来源、动作和标定范围。当前可独立测量中央唇隙，单位为 mm。`mouthClose` 及更完整的唇部动作分类仍待验证。
+以下方向用于扩展已验证的来源、动作和标定范围。当前 `lipOpen` 描述中央分唇程度。仅凭分唇强度为零无法判断嘴唇是否主动闭合，`mouthClose` 及更完整的唇部动作分类仍待验证。
 
 - 面向更多模型、外观和动作的几何特征与语义信号转换。
 - 更完整的下颌与唇部动作解耦。
@@ -487,6 +488,8 @@ Runtime 维护统一的请求权重。后续接入自动执行时，Facial Expre
 
 - [原生数据层与旧实现清理](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/NativeDataLayer.md)。
 - [GFL-EXP-001 至 004 的实施与验收](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/GeometricFeatureLayer.md) · [标准变换证据](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-01-results.md) · [全动作验证与最终选点](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-04.md)。
+- [SSL-EXP-001 至 004 的三路语义验收](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/SemanticSignalLayer.md) · [动作、归档与故障回归](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md)。
+- [EML-EXP-001 至 004 的分唇与映射验收](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/ExpressionMappingLayer.md) · [标定、联合映射与扩展前后回归](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExpressionMappingLayer-results.md)。
 
 - NFA-001：原生面部动画资源提取。
 - NFA-002：Action、轨道和关键帧索引。
