@@ -27,7 +27,8 @@ struct Calibration {
     std::optional<Range> toothGapMm, jawPitchDeg;
     std::optional<Range> leftMeanMm, rightMeanMm;
 };
-inline constexpr Calibration calibrated{}; // No accepted semantic endpoints yet.
+// SSL-EXP-002B, f_face000. Pitch moves the saturation gap, never caps opening.
+inline constexpr Calibration calibrated{Range{3., 38.}, Range{0., 16.5}, {}, {}};
 
 constexpr GeometryRequest RequiredGeometry(Request request, const Calibration& c) {
     return {{request.jawOpen && c.toothGapMm, request.jawOpen && c.jawPitchDeg, false},
@@ -54,6 +55,17 @@ inline Signal Normalize(const geometry::Measurement& input, Range range, Directi
     return {Status::Valid, std::clamp(t, 0., 1.)};
 }
 
+inline Signal LinearOnset(double gapMm, Range gap, double pitch) {
+    constexpr double onsetMm = 4.3, onsetValue = .10, rotatedEndMm = 23.;
+    if (gap.atZero >= onsetMm || gap.atOne < rotatedEndMm) return {Status::Invalid};
+    if (gapMm <= gap.atZero) return {Status::Valid, 0.};
+    if (gapMm <= onsetMm)
+        return {Status::Valid, onsetValue * (gapMm - gap.atZero) / (onsetMm - gap.atZero)};
+    const double endMm = std::lerp(gap.atOne, rotatedEndMm, pitch);
+    if (gapMm >= endMm) return {Status::Valid, 1.};
+    return {Status::Valid, std::lerp(onsetValue, 1., (gapMm - onsetMm) / (endMm - onsetMm))};
+}
+
 inline Signal Jaw(const geometry::MouthMeasurements& mouth, geometry::MouthRequest need,
                   const Calibration& c) {
     if (!need.toothGap && !need.jawPitch) return {Status::Unsupported};
@@ -64,7 +76,7 @@ inline Signal Jaw(const geometry::MouthMeasurements& mouth, geometry::MouthReque
     if (!need.jawPitch) return tooth;
     if (tooth.status == Status::Invalid || pitch.status == Status::Invalid) return {Status::Invalid};
     if (tooth.status != Status::Valid || pitch.status != Status::Valid) return {Status::Unavailable};
-    return {Status::Valid, (std::min)(tooth.value, pitch.value)};
+    return LinearOnset(mouth.toothGapMm.value, *c.toothGapMm, pitch.value);
 }
 
 inline Signals Evaluate(Request request, const geometry::MouthMeasurements& mouth,

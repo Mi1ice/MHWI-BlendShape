@@ -1,6 +1,6 @@
 # 自动表情模块
 
-当前已实现并验收原生数据层和几何特征层。模块输出标准骨骼姿态及带有效状态的几何测量。语义强度、目标绑定和自动权重提交尚未接入，Panel 只提供装备形态键手动预览。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
+模块输出标准骨骼姿态、带有效状态的几何测量和内部下颌开合强度。目标绑定和自动权重提交尚未接入，Panel 只提供装备形态键手动预览。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
 
 ## 原生数据层
 
@@ -31,6 +31,34 @@ const auto mouth = g::EvaluateMouth(update.standard, {true, true, true});
 ```
 
 请求项默认关闭。逐项检查 `status`，只有 `g::Status::Valid` 时才读取 `value`。故障定位可查看 `failedFunction`。间距按上点 Y 减下点 Y 计算，保留零和负值，单位 mm。下颌角为 F372 相对 F373 的局部角度，单位为度。任一眼的三处睑隙全有效时才返回该眼均值，其他有效项仍可单独使用。
+
+## 语义信号层
+
+使用 [semantic/Signals.hpp](semantic/Signals.hpp) 从语义请求取得所需测量项。对同一份已准入的标准姿态求值。
+
+```cpp
+namespace s = facial_expression::semantic;
+namespace g = facial_expression::geometry;
+constexpr s::Request request{true, false, false};
+constexpr auto need = s::RequiredGeometry(request);
+const auto jaw = s::Evaluate(request, g::EvaluateMouth(update.standard, need.mouth), {}).jawOpen;
+```
+
+仅在 `jaw.status == s::Status::Valid` 时读取 `jaw.value`，包括有效的 0。未请求为 `NotRequested`，缺项或骨链不完整为 `Unavailable`，身份错配、退化或非有限输入为 `Invalid`。两类故障并存时返回 `Invalid`。左右眼未标定，请求时为 `Unsupported`。
+
+`jawOpen` 采用 [linearOnset](../docs/standards/FacialExpression.md#85-下颌打开强度)，只需齿间距和开向角。计算不读唇隙、历史或目标键。低角度大位移饱和端点缺少独立验证，部分回闭过渡可能短暂保持 1。牙列位移和下巴运动冲突时，输出可能无法反映预期的开合强度。当前只验证了女性参考域的离线回放。
+
+在正式仓根目录的 VS x64 开发者 PowerShell 中运行[独立回归](test/jaw_open.cpp)，无需游戏资源。
+
+```powershell
+New-Item -ItemType Directory -Force build/expression | Out-Null
+cl.exe /nologo /MT /utf-8 /O2 /EHsc /std:c++latest /W4 /WX facial_expression/test/jaw_open.cpp /Fobuild/expression/jaw_open.obj /Febuild/expression/jaw_open.exe
+if ($LASTEXITCODE) { throw 'compile jaw_open' }
+& ./build/expression/jaw_open.exe
+if ($LASTEXITCODE) { throw 'jaw_open regression' }
+```
+
+研究仓的 [SSL-EXP-002C 回归记录](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-02C.md)涵盖 60,160 帧标准姿态及信号失效隔离。
 
 ## 验证范围与复现
 

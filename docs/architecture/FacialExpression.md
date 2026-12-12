@@ -2,7 +2,7 @@
 
 ## 架构图
 
-当前已实现原生数据层和几何特征层。图中从语义信号到装备执行的自动控制链尚未接入。
+当前已实现原生数据层、几何特征层和语义层的 `jawOpen`。图中从语义信号到装备执行的自动控制链尚未接入。
 
 ```mermaid
 flowchart LR
@@ -39,6 +39,10 @@ flowchart LR
 
 [眼部](../../facial_expression/geometry/Eyes.hpp)按角色左右独立测量内、中、外三处睑隙及均值。[口部](../../facial_expression/geometry/Mouth.hpp)独立测量齿间距、中央唇隙和父骨局部下颌开向角。仅请求角度时无需蒙皮。故障按实际依赖传播，单侧眼或口部输入缺失不影响其余有效项。 [模块说明与验证入口](../../facial_expression/README.md)
 
+### 语义信号
+
+[Signals.hpp](../../facial_expression/semantic/Signals.hpp) 通过 `RequiredGeometry` 统一选择测量项。调用方保留来源及时序，并将同一标准姿态的测量交给 `Evaluate`。当前 `jawOpen` 需要齿间距和开向角，按角度调整充分开颌的齿距。计算无状态，唇隙与左右眼不影响下颌信号。请求 `blink.L/R` 时仍返回 `Unsupported`。
+
 ## 后续层级
 
-语义信号、表情映射与执行适配仍待开发。现有测量保留原单位和符号，未计算 `blink.L/R`、`jawOpen` 强度或目标键权重。Panel 仍直接调用装备 C API 提供手动读写与重载。 [总体架构](Overview.md) · [表情技术规范](../standards/FacialExpression.md)
+眼睑信号、表情映射与执行适配仍待开发。Panel 仍直接调用装备 C API 提供手动读写与重载。 [总体架构](Overview.md) · [表情技术规范](../standards/FacialExpression.md)
