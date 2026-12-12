@@ -65,7 +65,7 @@ if ($LASTEXITCODE) { throw 'compile blink' }
 if ($LASTEXITCODE) { throw 'blink regression' }
 ```
 
-研究仓的 [SSL-EXP-002C 回归记录](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-02C.md)涵盖 60,160 帧标准姿态及信号失效隔离。
+迁移回归保留了 [60,160 帧下颌结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-02C.md)和 [240,574 个单眼结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-03A.md)的逐项对照。数值一致性与语义验收分别记录。
 
 ## 验证范围与复现
 
@@ -76,3 +76,7 @@ if ($LASTEXITCODE) { throw 'blink regression' }
 几何层在 135 个有效 Action 的 58,378 个整数帧及 61,909 份实机归档姿态上完成完整网格对照。最终保留新内外侧眼睑点和原中央点。新点改善了近闭眼的跨动作排序，较大开口时左眼错序有所增加。眼球完全遮挡后睑隙仍会变化。离线计时未覆盖游戏内整条自动控制链。
 
 在研究仓备好原版资源索引、归档、NumPy 和固定版动画工具后，运行 `./tools/FacialExpressionRe/GeometricFeatureLayer/validation/run.ps1`。脚本和数据保存在研究仓本地。 [几何特征层验收](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/GeometricFeatureLayer.md) · [验证结果与复现条件](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-04.md#6-复现)
+
+语义信号层于 2026-12-12 通过离线验收。正式仓 `9056c78` 在上述 120,287 份姿态上逐一核对 8 种请求组合，11 项几何测量值均与基线一致。另对 44,546 对归档样本核验同外观重复、跨外观和原生过渡表现。下颌另有 5 个事件动画槽的 1,782 帧验证，未用于眼睑语义评分。
+
+三路组合路径从生成测量请求到返回强度，离线单次计时中位数为 1.4 µs。复测仍有原因未明的孤立峰值。目标模型表情效果和游戏内性能尚未验证。 [统一验证与复现](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md) · [扩展流程与实机关注项](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md#5-扩展性和后续实机关注项)

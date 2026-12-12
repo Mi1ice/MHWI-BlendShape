@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- 表情模块新增按需几何测量和三路内部信号。下颌开合 `jawOpen` 与左右眼闭合 `blink.L`、`blink.R` 分别返回强度和有效状态。已完成女性基础脸的离线动画与实机归档回放验收，尚未接入装备自动调权。 [模块与验证范围](facial_expression/README.md) · [技术规范 v0.3.7](docs/standards/FacialExpression.md#v037--2026-12-12)
 - `codex/native-face-pose` 保留新版原生数据层及独立研究探针入口，移除旧眨眼、张嘴驱动链和 Panel 自动表情页。面板继续提供手动调权与预览重载。 [当前架构](docs/architecture/FacialExpression.md)
 - 公开装备 ABI 保留原名称、签名及序号。此前未发布的网格证据和临时权重覆盖接口已移除。 [接口契约](docs/API.md#批量权重与画面生效)
 - 面部表情技术规范 v0.3.4 确立稀疏几何优先的提取路线，以及正常原生动画过渡中的姿态采样要求。本项为文档修订。 [规范修订记录](docs/standards/FacialExpression.md#v034--2026-12-11)

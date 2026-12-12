@@ -2,7 +2,7 @@
 
 ## 架构图
 
-当前已实现原生数据层、几何特征层和语义层的 `jawOpen`、`blink.L/R`。图中从语义信号到装备执行的自动控制链尚未接入。
+当前已验收原生数据层、几何特征层和语义信号层。三路内部信号的验证范围见[模块说明](../../facial_expression/README.md#验证范围与复现)。图中实线表示当前数据流，虚线表示尚未接入的自动控制路径。
 
 ```mermaid
 flowchart LR
@@ -10,18 +10,18 @@ flowchart LR
     N -->|标准骨骼姿态| F["几何特征层（Feature Extractor）"]
     F -->|逐项有效的几何量| S["语义信号层（Semantic Signal Engine）"]
     U["可选上游记录（独立验身）"] -.-> S
-    S --> M["Expression Profile"]
-    T["目标模型身份、有效蒙皮、键目录"] --> G["驱动资格与绑定所有权"]
-    M --> G
-    G --> A["Execution Adapter"]
-    A --> E["装备 C API 与实际绘制"]
+    S -.-> M["Expression Profile"]
+    T["目标模型身份、有效蒙皮、键目录"] -.-> G["驱动资格与绑定所有权"]
+    M -.-> G
+    G -.-> A["Execution Adapter"]
+    A -.-> E["装备 C API 与实际绘制"]
 ```
 
 | 层级 | 输入 | 输出 |
 |---|---|---|
 | 原生数据层（Native Pose Provider） | Build、当前本地玩家、真实与辅助模型、映射、外观、读取前后身份 | 标准骨骼姿态、有效范围与帧元数据 |
 | 几何特征层（Feature Extractor） | 当前标准姿态、测量请求与固定参考数据 | 左右睑隙、齿间距、下颌开向角、中央唇隙及逐项状态 |
-| 语义信号层（Semantic Signal Engine） | 测量、来源与时序信息、适用的算法版本和标定端点 | 通道、状态、值、源世代与样本时刻 |
+| 语义信号层（Semantic Signal Engine） | 信号请求、同一标准姿态的几何测量及逐项状态 | `RequiredGeometry` 给出测量请求，`Evaluate` 返回 `jawOpen`、`blink.L`、`blink.R` 各自的状态与强度 |
 | Expression Profile | 有效信号、目标目录、模型覆盖与用户绑定 | 具体网格与键的请求清单 |
 | Execution Adapter | 经授权的目标集合、当前穿戴与选择句柄、待写权重 | 整组请求结果与待释放记录 |
 

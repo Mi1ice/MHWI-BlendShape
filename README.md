@@ -24,7 +24,7 @@ SDK包（`sdk`）：提供校验器、API 头文件及示例。供开发使用�
 
 ## 其它工具
 
-API 测试面板（`api-test-panel`）支持游戏内手动调权及重载。当前分支的表情模块提供由研究探针验证的原生标准姿态，Panel 仅提供手动装备预览。 [面板说明](panel/README.md) · [原生数据层](facial_expression/README.md) · [装备 API](docs/API.md)
+API 测试面板（`api-test-panel`）支持游戏内手动调权及重载。当前分支的表情模块已能从原生标准姿态计算下颌开合和左右眼闭合强度。三路内部信号已通过离线验收，尚未接入装备形态键，面板仍只提供手动预览。 [面板说明](panel/README.md) · [表情模块](facial_expression/README.md) · [装备 API](docs/API.md)
 
 切换人物面部与头发显示（`FaceHairToggle`）：切换人物面部与头发显示，供测试使用。
 
