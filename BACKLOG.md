@@ -2,7 +2,7 @@
 
 ## 目前待进行的事项
 
-自动表情的原生数据层、几何特征层和首批三路语义信号已验收。语义信号层本阶段开发结束。表情映射与执行适配尚未接入，Panel 仍提供手动预览。FE-001、FE-002 与 Rearrange-001 保留旧实现的验收记录。 [当前表情架构](docs/architecture/FacialExpression.md)
+自动表情的原生数据层、几何特征层和首批三路语义信号已验收。中央分唇与表情映射已通过离线验收。执行适配尚未接入，Panel 仍提供手动预览。FE-001、FE-002 与 Rearrange-001 保留旧实现的验收记录。 [当前表情架构](docs/architecture/FacialExpression.md)
 
 ## 开发与跟踪事项
 
@@ -38,6 +38,7 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 | --- | --- | --- | --- |
 | P1 | Closed | **原生数据层的解耦。** 原生姿态采集及外观标准化通过独立探针验证。旧表情链已移除。 [当前状态](facial_expression/README.md) · [清理报告](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/NativeDataLayer-Cleanup.md) | 2026-12-12 审查通过。 |
 | P1 | Closed | **几何特征层。** 共用稀疏几何、三项口部测量、独立左右眼睑隙及扩展验证均已验收。扫描 135 个有效 Action，回放 61,909 份标准姿态，保留新内外侧眼睑点。成本仅做离线评估，尚无实机帧预算。 [任务记录](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/GeometricFeatureLayer.md) · [全动作验证与选点](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-04.md) | 2026-12-12 验收关闭。 |
+| P1 | Closed | **表情映射层。** 已实现显式多目标映射、`lipOpen` 及完整张嘴联合规则。保留事件槽一帧闭唇偏差。 [工单](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/ExpressionMappingLayer.md) | 2026-12-12 审查通过，离线验收关闭。 |
 | P1 | Closed | **语义信号层。** `jawOpen` 采用 `linearOnset`，`blink.L/R` 采用 C2。三路独立有效性、几何回归和扩展性评估通过审查。保留 Action 107 右眼偏差及其他语义歧义，实机表现与性能未验证。 [任务记录](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/SemanticSignalLayer.md) · [统一验证与实机关注项](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md) | 2026-12-12 离线验收关闭。 |
 | — | Closed | **FE-002 · 执行机制简化与多网格控制恢复。** Kaguya 与 Lazuli 实机验收通过，覆盖跨部位批量、原权重恢复、重载和换装。 [实机验收](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002-multi-target.md#实机验收) | 2026-12-11 验收关闭。 |
 | — | Deferred | **目标网格有效蒙皮分类。** 研究保留实际解码条件、骨骼映射、职责和父链判定。同网格的骨骼表情与自动形态键表情须互斥。 [调查](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002.md) | 出现原生局部面部骨骼影响的装备目标及实际使用需求时，复核支持边界。 |

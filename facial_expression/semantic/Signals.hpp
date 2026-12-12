@@ -7,8 +7,8 @@
 
 namespace facial_expression::semantic {
 
-// Stable names: jawOpen, blink.L and blink.R (character left and right).
-struct Request { bool jawOpen{}, blinkLeft{}, blinkRight{}; };
+// Stable names: jawOpen, blink.L and blink.R (character left and right), lipOpen.
+struct Request { bool jawOpen{}, blinkLeft{}, blinkRight{}, lipOpen{}; };
 struct GeometryRequest { geometry::MouthRequest mouth; geometry::EyeRequest eyes; };
 
 enum class Status { NotRequested, Unsupported, Unavailable, Invalid, Valid };
@@ -16,7 +16,7 @@ struct Signal {
     Status status{};
     double value{}; // Read only when Valid, including zero.
 };
-struct Signals { Signal jawOpen, blinkLeft, blinkRight; };
+struct Signals { Signal jawOpen, blinkLeft, blinkRight, lipOpen; };
 
 namespace detail {
 
@@ -27,14 +27,18 @@ struct LidCalibration { Range innerMm, centerMm, outerMm; };
 struct Calibration {
     std::optional<Range> toothGapMm, jawPitchDeg;
     std::optional<LidCalibration> left, right;
+    std::optional<Range> centralLipGapMm;
 };
 // SSL-EXP-003 C2, f_face000. Both sides share endpoints, never measurements.
 inline constexpr LidCalibration c2{{5., .2}, {9., .2}, {6.5, .2}};
 // SSL-EXP-002B, f_face000. Pitch moves the saturation gap, never caps opening.
-inline constexpr Calibration calibrated{Range{3., 38.}, Range{0., 16.5}, c2, c2};
+// EML-EXP-003: central lip separation in the standard pose, independent of jaw motion.
+inline constexpr Range lips{1.1138950038329227, 32.25453992681818};
+inline constexpr Calibration calibrated{Range{3., 38.}, Range{0., 16.5}, c2, c2, lips};
 
 constexpr GeometryRequest RequiredGeometry(Request request, const Calibration& c) {
-    return {{request.jawOpen && c.toothGapMm, request.jawOpen && c.jawPitchDeg, false},
+    return {{request.jawOpen && c.toothGapMm, request.jawOpen && c.jawPitchDeg,
+             request.lipOpen && c.centralLipGapMm},
             {request.blinkLeft && c.left, request.blinkRight && c.right}};
 }
 
@@ -102,6 +106,10 @@ inline Signals Evaluate(Request request, const geometry::MouthMeasurements& mout
         out.blinkLeft = need.eyes.left ? Blink(eyes.left, *c.left) : Signal{Status::Unsupported};
     if (request.blinkRight)
         out.blinkRight = need.eyes.right ? Blink(eyes.right, *c.right) : Signal{Status::Unsupported};
+    if (request.lipOpen)
+        out.lipOpen = need.mouth.centralLipGap
+                    ? Normalize(mouth.centralLipGapMm, *c.centralLipGapMm, Direction::Increasing)
+                    : Signal{Status::Unsupported};
     return out;
 }
 

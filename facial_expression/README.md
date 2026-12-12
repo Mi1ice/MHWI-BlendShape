@@ -1,6 +1,6 @@
 # 自动表情模块
 
-模块输出标准骨骼姿态、带有效状态的几何测量和内部下颌开合与左右眼闭合强度。目标绑定和自动权重提交尚未接入，Panel 只提供装备形态键手动预览。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
+模块从标准骨骼姿态按需计算几何测量、下颌与分唇、左右眼闭合强度及显式绑定目标的权重。自动提交尚未接入，Panel 只提供装备形态键手动预览。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
 
 ## 原生数据层
 
@@ -66,6 +66,36 @@ if ($LASTEXITCODE) { throw 'blink regression' }
 ```
 
 迁移回归保留了 [60,160 帧下颌结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-02C.md)和 [240,574 个单眼结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-03A.md)的逐项对照。数值一致性与语义验收分别记录。
+
+### 中央分唇
+
+`lipOpen` 为请求与输出的第四项，默认关闭。上例仍只请求三路。单独请求 `{false, false, false, true}` 时仅需中央唇隙。见[分唇标定](../docs/standards/FacialExpression.md#87-中央分唇强度)。新增信号保留了事件槽 co03-4:89 的闭唇偏差 0.000944，该帧完整张嘴为 0。
+
+## 表情映射
+
+[Mapping.hpp](mapping/Mapping.hpp) 中的 `Profile` 保存显式绑定。示例假定已有目标原路径 `model` 和同次准入的标准姿态，沿用上文的 `s` 与 `g`。
+
+```cpp
+namespace m = facial_expression::mapping;
+m::Profile profile;
+profile.Bind({{3, 2, model, "blink_L"}, m::Rule::BlinkLeft});
+profile.Bind({{3, 2, model, "vrc.v_aa"}, m::Rule::MouthOpen});
+
+const auto q = profile.RequiredSignals();
+const auto geometry = s::RequiredGeometry(q);
+const auto frame = s::Evaluate(q, g::EvaluateMouth(update.standard, geometry.mouth),
+                              g::EvaluateEyes(update.standard, geometry.eyes));
+for (const auto& binding : profile.Bindings()) {
+    const auto result = m::Evaluate(binding, frame);
+    // Only Valid has a usable weight, including zero.
+}
+```
+
+按部位、LOD 0 子网格序号、模型原路径和 UTF-8 键名绑定。示例中的目录仅为历史样例。调用方需检查 `Bind` 的 `Added`、`Duplicate`、`Conflict` 或 `Invalid`。已存在的目标不会被覆盖，更换规则先 `Unbind`，编辑后重新取得只读视图和请求。绑定不代表目标通过装备准入。
+
+`BlinkLeft`、`BlinkRight`、`JawOpen`、`LipOpen` 直接取同名语义。完整张嘴 `MouthOpen` 在下颌与唇均有效时取小值，失效按 Invalid、Unsupported、Unavailable、NotRequested 顺序报告。每键独立乘以 `peak`，取值 (0,1]，默认 1。模型可只绑定部分键。含下颌的完整张嘴键与独立下颌键若形变重叠，应择用。映射不读取目标目录、不持有执行权重、不写入 Runtime。
+
+在上述开发者环境中，按同样选项编译运行 [lip_open.cpp](test/lip_open.cpp) 与 [mapping.cpp](test/mapping.cpp)。研究仓的 `./tools/FacialExpressionRe/ExpressionMappingLayer/run.ps1 test` 可一次运行四个测试。[统一回放与已知限制](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExpressionMappingLayer-results.md)
 
 ## 验证范围与复现
 

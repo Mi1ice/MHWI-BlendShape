@@ -2,7 +2,7 @@
 
 ## 架构图
 
-当前已验收原生数据层、几何特征层和语义信号层。三路内部信号的验证范围见[模块说明](../../facial_expression/README.md#验证范围与复现)。图中实线表示当前数据流，虚线表示尚未接入的自动控制路径。
+当前已验收原生数据层、几何特征层和语义信号层。新增的中央分唇信号及显式映射已完成离线回归。验证范围见[模块说明](../../facial_expression/README.md#验证范围与复现)。图中实线表示当前数据流，虚线表示尚未接入的自动控制路径。
 
 ```mermaid
 flowchart LR
@@ -10,7 +10,7 @@ flowchart LR
     N -->|标准骨骼姿态| F["几何特征层（Feature Extractor）"]
     F -->|逐项有效的几何量| S["语义信号层（Semantic Signal Engine）"]
     U["可选上游记录（独立验身）"] -.-> S
-    S -.-> M["Expression Profile"]
+    S --> M["显式表情映射（Expression Profile）"]
     T["目标模型身份、有效蒙皮、键目录"] -.-> G["驱动资格与绑定所有权"]
     M -.-> G
     G -.-> A["Execution Adapter"]
@@ -21,8 +21,8 @@ flowchart LR
 |---|---|---|
 | 原生数据层（Native Pose Provider） | Build、当前本地玩家、真实与辅助模型、映射、外观、读取前后身份 | 标准骨骼姿态、有效范围与帧元数据 |
 | 几何特征层（Feature Extractor） | 当前标准姿态、测量请求与固定参考数据 | 左右睑隙、齿间距、下颌开向角、中央唇隙及逐项状态 |
-| 语义信号层（Semantic Signal Engine） | 信号请求、同一标准姿态的几何测量及逐项状态 | `RequiredGeometry` 给出测量请求，`Evaluate` 返回 `jawOpen`、`blink.L`、`blink.R` 各自的状态与强度 |
-| Expression Profile | 有效信号、目标目录、模型覆盖与用户绑定 | 具体网格与键的请求清单 |
+| 语义信号层（Semantic Signal Engine） | 信号请求、同一标准姿态的几何测量及逐项状态 | `RequiredGeometry` 给出测量请求，`Evaluate` 返回 `jawOpen`、`lipOpen`、`blink.L`、`blink.R` 各自的状态与强度 |
+| Expression Profile | 同一次求值的语义信号与显式绑定 | 逐键状态及有效目标权重 |
 | Execution Adapter | 经授权的目标集合、当前穿戴与选择句柄、待写权重 | 整组请求结果与待释放记录 |
 
 ## 当前实现
@@ -43,6 +43,12 @@ flowchart LR
 
 [Signals.hpp](../../facial_expression/semantic/Signals.hpp) 通过 `RequiredGeometry` 统一选择测量项。调用方保留来源及时序，并将同一标准姿态的测量交给 `Evaluate`。当前 `jawOpen` 需要齿间距和开向角，按角度调整充分开颌的齿距。计算无状态，唇隙与左右眼不影响下颌信号。`blink.L/R` 各自只请求同侧眼睑，分别归一化内、中、外三处间距后取平均。单侧缺测不影响另一侧和下颌。
 
+新增的 `lipOpen` 只依赖同次中央唇隙，和下颌可分别请求。
+
+### 表情映射
+
+[Mapping.hpp](../../facial_expression/mapping/Mapping.hpp) 的 `Profile` 按绑定合并语义请求。调用方以同一帧的 `Signals` 逐项求值。左右眼、下颌和分唇可直接映射。完整张嘴键同时需要下颌与分唇，两项有效才取较小值。绑定只持有目标描述和规则。未绑定不输出，已绑定且失效返回状态，有效零返回权重 0。
+
 ## 后续层级
 
-表情映射与执行适配仍待开发。Panel 仍直接调用装备 C API 提供手动读写与重载。 [总体架构](Overview.md) · [表情技术规范](../standards/FacialExpression.md)
+当前没有自动执行路径。目录核对、驱动资格、接管与恢复留待执行适配。Panel 仍直接调用装备 C API 提供手动读写与重载。 [总体架构](Overview.md) · [表情技术规范](../standards/FacialExpression.md)
