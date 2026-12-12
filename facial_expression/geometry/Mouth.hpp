@@ -4,12 +4,6 @@
 
 namespace facial_expression::geometry {
 
-struct Measurement {
-    Status status{};
-    uint16_t failedFunction{};
-    double value{}; // Read only when Valid. Zero and negative values are meaningful.
-};
-
 struct MouthRequest {
     bool toothGap{}, jawPitch{}, centralLipGap{};
 };
@@ -21,14 +15,6 @@ struct MouthMeasurements {
 };
 
 namespace detail {
-
-inline Measurement VerticalGap(const Sample& upper, const Sample& lower) {
-    if (upper.status != Status::Valid) return {upper.status, upper.failedFunction};
-    if (lower.status != Status::Valid) return {lower.status, lower.failedFunction};
-    const double gap = upper.headMm[1] - lower.headMm[1];
-    if (!std::isfinite(gap)) return {Status::Degenerate};
-    return {Status::Valid, 0, gap};
-}
 
 inline Measurement JawPitch(const native::FacePose& pose) {
     // F372 relative to F373. Only the parent identity is needed, not its transform.

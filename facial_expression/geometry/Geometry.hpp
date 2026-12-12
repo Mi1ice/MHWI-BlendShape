@@ -12,6 +12,12 @@ using Position = std::array<double, 3>;
 struct Transform { double m[3][4]{}; };
 enum class Status : uint8_t { NotRequested, Valid, IdentityMismatch, Incomplete, Degenerate };
 
+struct Measurement {
+    Status status{};
+    uint16_t failedFunction{};
+    double value{}; // Read only when Valid. Zero and negative values are meaningful.
+};
+
 struct Sample {
     Status status{};
     uint16_t failedFunction{};
@@ -24,6 +30,14 @@ struct Geometry {
 };
 
 namespace detail {
+
+inline Measurement VerticalGap(const Sample& upper, const Sample& lower) {
+    if (upper.status != Status::Valid) return {upper.status, upper.failedFunction};
+    if (lower.status != Status::Valid) return {lower.status, lower.failedFunction};
+    const double gap = upper.headMm[1] - lower.headMm[1];
+    if (!std::isfinite(gap)) return {Status::Degenerate};
+    return {Status::Valid, 0, gap};
+}
 
 inline Transform Compose(const Transform& a, const double (&b)[3][4]) {
     Transform out;
