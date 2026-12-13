@@ -34,24 +34,18 @@ inline void expressionCombo(Expressions& state, mapping::Rule rule) {
     const std::string_view query(search);
     bool any = false;
     for (uint32_t part = 0; part < state.slots.size(); ++part) {
-        auto& slot = state.slots[part];
+        const auto& slot = state.slots[part];
         if (!slot.handle) continue;
         for (uint32_t mesh = 0; mesh < slot.meshes.size(); ++mesh) {
             ImGui::PushID(static_cast<int>(part));
             ImGui::PushID(static_cast<int>(mesh));
             ImGui::PushID(reinterpret_cast<void*>(static_cast<uintptr_t>(slot.wear)));
             bool heading = true;
-            bool allowed = slot.allows(slot.wear, mesh);
             for (const auto& name : slot.meshes[mesh]) {
                 if (!matchesKey(name, query)) continue;
                 if (heading) {
                     ImGui::SeparatorText((std::string(equipmentParts[part]) + " · 子网格 " + std::to_string(mesh)).c_str());
                     ImGui::TextDisabled("%s", slot.model.c_str());
-                    if (ImGui::Checkbox("确认此网格仅用形态键驱动局部表情", &allowed))
-                        state.post([&slot, mesh, allowed] {
-                            if (allowed) slot.confirmed.push_back(mesh);
-                            else std::erase(slot.confirmed, mesh);
-                        });
                     heading = false;
                     any = true;
                 }
@@ -61,7 +55,7 @@ inline void expressionCombo(Expressions& state, mapping::Rule rule) {
                 });
                 bool selected = it != entries.end();
                 const bool other = selected && it->binding.rule != rule;
-                ImGui::BeginDisabled(other || (!selected && !allowed));
+                ImGui::BeginDisabled(other);
                 ImGui::PushID(name.c_str());
                 if (ImGui::Checkbox("##bound", &selected))
                     state.post([&state, target, rule, selected] {

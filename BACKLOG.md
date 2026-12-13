@@ -29,7 +29,7 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
-| P1 | Open | **架构简化-独立的网格用途确认机制** | --- |
+| P1 | Closed | **面板直接绑定。** 勾选目标键即授权驱动。[CS-EXP-003](../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-003.md) | 已通过 ImGui 离线回归。 |
 | P2 | Open | **TR-09 · 面板呈现队列。** 更换呈现队列后，面板可能继续向旧队列提交。受测设置中尚无触发记录。[技术审查](../MHWI-BlendShapeResearch/docs/review/post-compatibility-technical-review.md) | 在支持的设置下切换显示配置并能复现面板故障时，记录设置并核对队列是否更换。 |
 | P3 | Deferred | **UX-03 · 面板独立发展。** 当前面板用于公开 API 测试。[面板说明](panel/README.md) | 功能扩展和界面改进待有具体使用需求时单独排期。影响现有测试功能的故障按实际影响跟踪。 |
 
@@ -38,7 +38,7 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
 | P1 | Open | **过场动画绑定** | --- |
-| P1 | Open | **架构简化-独立的网格用途确认机制** | --- |
+| P1 | Closed | **按绑定匹配当前穿戴。** 匹配后可自动重新接管，原值按穿戴隔离。[CS-EXP-003](../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-003.md) | 已通过离线回归，画廊实机验证另行跟踪。 |
 | P3 | Deferred | **目标网格有效蒙皮分类。** 研究保留实际解码条件、骨骼映射、职责和父链判定。同网格的骨骼表情与自动形态键表情须互斥。 [调查](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002.md) | 出现原生局部面部骨骼影响的装备目标及实际使用需求时，复核支持边界。 |
 | P3 | Deferred | **直接网格面捕。** 直接测量人物面部网格的顶点变化来求解表情。可以说是一种游戏内的三维面捕，并重定向至表情形态键。更激进的做法是读取面部网格最终顶点与mod网格做全脸几何匹配，自动求解应该使用哪些形态键。 | 设想。 |
 | P3 | Deferred | **多目标批量绘制等待。** | 优先关注实际使用表现。 |

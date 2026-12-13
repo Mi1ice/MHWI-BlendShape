@@ -176,8 +176,7 @@ int wmain(int argc, wchar_t** argv) {
         assert(session.Bind({lid, m::Rule::BlinkLeft, .375}) == m::BindResult::Added);
         assert(session.Bind({mouth, m::Rule::MouthOpen}) == m::BindResult::Added);
     });
-    assert(tick() && source.calls == 0);
-    state.slots[MHWI_WAIST].confirmed = {0, 1};
+    assert(tick() && source.calls == 1 && !session.HasControl());
     state.measure = true;
     ++source.sequence;
     assert(tick() && session.Controls(view.wear, lid) && session.Controls(view.wear, mouth));
@@ -198,7 +197,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 0, 2, &weight) && weight == .8f);
     view.mesh = 1;
     view.refreshPreview();
-    std::puts("PASS mesh approval, multi-target mapping, duplicate pose, manual lock and independent key");
+    std::puts("PASS direct binding, multi-target mapping, duplicate pose, manual lock and independent key");
     state.post([&] { state.enable(false); });
     reject = true;
     assert(tick() && session.Entries()[0].restoring && session.Entries()[0].writeFailed);
@@ -298,7 +297,7 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("PASS ImGui search, slider and numeric input update both meshes after key reorder");
     // Exercise the real widgets with ImGui input and the worker command queue.
     state.enumerate = true;
-    assert(!tick() && state.slots[MHWI_WAIST].confirmed.size() == 2);
+    assert(!tick());
     assert(session.Unbind(mouth));
     assert(session.Bind({mouth, m::Rule::LipOpen}) == m::BindResult::Added);
     float retryOffset{};
@@ -358,16 +357,61 @@ int wmain(int argc, wchar_t** argv) {
     assert(!state.enabled);
     click(true);
     assert(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
-    std::puts("PASS ImGui toggle, target picker and same-wear mesh approval after reload");
+    page(true);
+    io.AddInputCharactersUTF8("AA");
+    page(true);
+    const auto& style = ImGui::GetStyle();
+    const auto firstKey = ImGui::GetFrameHeight() + style.WindowPadding.y + ImGui::GetFrameHeightWithSpacing()
+        + 2 * (ImGui::GetTextLineHeightWithSpacing() + style.SeparatorTextPadding.y);
+    click(true, firstKey);
+    const m::Target rightLid{MHWI_WAIST, 0, model, "AA"};
+    assert(session.Entries().size() == 3 && session.Entries().back().binding.target == rightLid);
+    click(true, firstKey);
+    assert(session.Entries().size() == 2);
+    std::puts("PASS ImGui toggle, search, bind and unbind directly in the picker");
+
+    const auto oldWear = MHWI_EquipmentWear(waist.generation);
+    assert(MHWI_SetEquipmentKey(waist.generation, 1, 0, .65f));
+    state.enable(true);
+    ++source.sequence;
+    assert(tick() && session.Controls(oldWear, lid));
+    fixture("2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n");
+    assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation, 1) == MHWI_PREVIEW_LOADED);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && MHWI_EquipmentWear(waist.generation) == oldWear);
+    ++source.sequence;
+    assert(tick() && session.Controls(oldWear, lid));
+    state.enable(false);
+    assert(!tick() && MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .65f);
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 0, &weight) && weight == 0);
+    std::puts("PASS same-wear reload restores the original by name after key reorder");
+
+    state.enable(true);
+    ++source.sequence;
+    assert(tick() && session.Controls(oldWear, lid));
+    view.refreshPreview();
     equip(0x650000, "pl/f_equip/pl001_0000/wst/mod/f_wst001_0000.mod3", {1}, MHWI_WAIST);
     view.edit(0, .2f);
-    assert(!tick());
+    const auto calls = source.calls;
+    assert(tick() && !session.HasControl() && source.calls == calls);
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && waist.mesh_count == 1);
     uint32_t count = 99;
     assert(MHWI_EquipmentMesh(waist.generation, 0, &count) && !count);
     expectStaleNotice("after-wear.txt");
-    state.enumerate = true;
-    assert(!tick() && state.slots[MHWI_WAIST].confirmed.empty());
     ImGui::DestroyContext();
     std::puts("PASS rejected edit remains visible after external reload or changing to gear with no keys");
+
+    // The picker stays closed throughout the swap. Only a fresh pose can take control.
+    equip(0x750000, model, {1, 0, 0, 0, 0, 0, 1}, MHWI_WAIST);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
+    const auto newWear = MHWI_EquipmentWear(waist.generation);
+    assert(newWear && newWear != oldWear);
+    assert(MHWI_SetEquipmentKey(waist.generation, 1, 1, .55f));
+    assert(tick() && !session.HasControl());
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .55f);
+    ++source.sequence;
+    assert(tick() && session.Controls(newWear, lid) && session.Controls(newWear, mouth));
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == driven);
+    assert(session.Unbind(lid) && tick() && !session.Controls(newWear, lid) && session.Controls(newWear, mouth));
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .55f);
+    std::puts("PASS unbound model stays idle, returning model takes control and restores only its own weight");
 }

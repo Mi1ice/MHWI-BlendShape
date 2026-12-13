@@ -14,11 +14,6 @@ struct Expressions {
         uint64_t handle{}, wear{};
         std::string model;
         std::vector<std::vector<std::string>> meshes;
-        std::vector<uint32_t> confirmed;
-
-        bool allows(uint64_t current, uint32_t mesh) const {
-            return current == wear && std::ranges::find(confirmed, mesh) != confirmed.end();
-        }
     };
     std::array<Slot, MHWI_EQUIPMENT_SLOTS> slots;
     std::optional<execution::Session> session;
@@ -82,7 +77,6 @@ struct Expressions {
             slot.handle = 0;
             const auto wear = api.wear(info.generation);
             if (!wear) continue;
-            if (wear != slot.wear || slot.model != info.model_path) slot.confirmed.clear();
             slot.wear = wear;
             slot.model = info.model_path;
             slot.meshes.resize(info.mesh_count);
@@ -109,10 +103,7 @@ struct Expressions {
         commands.clear();
         enumerate = false;
         const auto begin = measure ? Timing::Clock::now() : Timing::Clock::time_point{};
-        session->Update(capture, sample, [&](const mapping::Target& target, uint64_t wear, uint64_t) {
-            const auto& slot = slots[target.part];
-            return slot.model == target.model && slot.allows(wear, target.mesh);
-        }, measure ? &counters : nullptr);
+        session->Update(capture, sample, measure ? &counters : nullptr);
         const bool active = session->HasControl() || (enabled && !session->Entries().empty());
         if (measure && active) {
             if (!ticks && !seconds) start = begin;

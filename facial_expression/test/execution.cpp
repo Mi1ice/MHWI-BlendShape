@@ -10,15 +10,17 @@ namespace g = facial_expression::geometry;
 
 namespace {
 float weight = .25f;
+uint64_t handle = 1;
 unsigned reads{}, writes{};
 bool reject{};
 const x::EquipmentApi equipment{
     [](uint32_t part, MHWI_EquipmentInfo* info) {
         assert(part == MHWI_HEAD);
-        *info = {1, 1, "test.mod3"};
+        *info = handle == 2 ? MHWI_EquipmentInfo{handle, 1, "other.mod3"}
+                            : MHWI_EquipmentInfo{handle, 1, "test.mod3"};
         return 1;
     },
-    [](uint64_t) -> uint64_t { return 7; },
+    [](uint64_t selection) -> uint64_t { return selection == handle ? handle + 6 : 0; },
     [](uint64_t, uint32_t, uint32_t* count) { *count = 1; return 1; },
     [](uint64_t, uint32_t, uint32_t* status) { *status = MHWI_DATA_LOADED; return 1; },
     [](uint64_t, uint32_t, uint32_t, char* name, uint32_t size) -> uint32_t {
@@ -27,7 +29,7 @@ const x::EquipmentApi equipment{
     },
     [](uint64_t, uint32_t, uint32_t, float* out) { ++reads; *out = weight; return 1; },
     [](const MHWI_EquipmentWrite* batch, uint32_t count, uint32_t*) -> int {
-        assert(count == 1 && batch->handle == 1 && !batch->mesh && !batch->key);
+        assert(count == 1 && batch->handle == handle && !batch->mesh && !batch->key);
         ++writes;
         if (reject) return MHWI_GROUP_REJECTED;
         weight = batch->weight;
@@ -85,9 +87,7 @@ int main() {
     Source source;
     x::Session session(equipment);
     const m::Target target{MHWI_HEAD, 0, "test.mod3", "lid"};
-    auto tick = [&] {
-        session.Update(source, sample, [](const m::Target&, uint64_t, uint64_t) { return true; });
-    };
+    auto tick = [&] { session.Update(source, sample); };
     session.Enable(true);
     assert(session.Bind({target, m::Rule::BlinkLeft}) == m::BindResult::Added);
     tick();
@@ -142,4 +142,26 @@ int main() {
     tick();
     assert(session.Controls(7, target));
     std::puts("PASS animation preserves control, appearance change restores until a fresh pose");
+
+    handle = 2;
+    weight = .6f;
+    const auto previousWrites = writes;
+    ++source.sequence;
+    tick();
+    assert(!session.HasControl() && writes == previousWrites && weight == .6f);
+    handle = 3;
+    weight = .7f;
+    ++source.sequence;
+    tick();
+    assert(session.Controls(9, target) && writes == previousWrites + 1);
+    session.Enable(false);
+    reject = true;
+    tick();
+    assert(session.Controls(9, target));
+    reject = false;
+    handle = 4;
+    weight = .8f;
+    tick();
+    assert(!session.HasControl() && writes == previousWrites + 2 && weight == .8f);
+    std::puts("PASS same key on another model stays untouched, new wear drops a pending restore");
 }

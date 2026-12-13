@@ -95,12 +95,13 @@ for (const auto& binding : profile.Bindings()) {
 facial_expression::execution::Session session(api);
 session.Bind(binding);  // 检查 BindResult，规则与 Profile 相同
 session.Enable(true);
-session.Update(capture, scratch, eligible);  // 活跃时每轮一次
+session.Update(capture, scratch);  // 活跃时每轮一次
 ```
 
-`eligible(target, wear, handle)` 由宿主按当前穿戴、模型和网格用途判定。仅允许明确使用形态键表达局部表情的五部位装备 LOD 0 网格。自动控制不支持局部表情骨与形态键混用。没有通用蒙皮分类。绑定和找到同名键都不能替代这一判断。
+`Bind` 成功即授权对应目标键。启用后，会话在指定装备部位核对当前穿戴与选择句柄，按模型路径、LOD 0 子网格序号和唯一键名匹配。只应绑定五部位装备中以形态键表达局部表情的网格。系统不自动分类蒙皮，也不支持同网格混用局部表情骨与自动形态键。
 
-- 只对新鲜、同源的标准姿态求值。首次批写接受后保留原请求值。有效零继续控制。普通写失败等下一份新有效姿态，`NoUpdate` 不重放。关闭、解绑、资格撤销和输入失效会触发原值恢复。
+- 只对新鲜、同源的标准姿态求值。首次批写接受后保留原请求值。有效零继续控制。普通写失败等下一份新有效姿态，`NoUpdate` 不重放。关闭、解绑和输入失效会触发原值恢复。
+- 同穿戴重载后按名称重新定位键，沿用接管前的原值。换装保留绑定。换回匹配模型后，收到有效新姿态即可重新接管，原值从当前穿戴读取。
 - 调用 `Unbind(target)` 或 `Enable(false)` 后继续更新。恢复重试无需新姿态。`HasControl()` 返回 true 表示仍有受控或待恢复记录。穿戴长期不可查时它也可能一直返回 true，无法据此区分写回失败和身份未确认。确认换装或删键后作废旧记录。异常退出无法保证恢复。
 - 同一宿主提交手动编辑前须核对当前选择并检查 `Controls(wear, target)`，返回 true 时拒绝编辑。Panel 已执行此检查。其他客户端仍可写共享请求值，验证时须保持同键单一写入方。
 - 通过 `Entries()`、`Last()` 读取逐键状态和姿态诊断。只读视图在会话变更前使用。可向 `Update` 传入可选的 `Timing*` 累加读取、求值及批写次数与耗时。
@@ -133,7 +134,7 @@ foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping', 'execution') {
 
 ### 正式 Panel 实机验收
 
-2026-12-13，[Merge&Test](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md) 验收关闭。范围为 Steam Build 15539686、本地女性基础脸 `f_face000` 及本轮受测装备和动作。
+2026-12-13，[Merge&Test](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md) 验收关闭。范围为 Steam Build 15539686、本地女性基础脸 `f_face000` 及本轮受测装备和动作。以下记录早于 [CS-EXP-003](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-003.md)，未覆盖直接绑定和换装后自动接管的新流程。
 
 - [实机功能](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/MergeAndTest-01.md)覆盖多目标驱动、手动互斥、隐藏面板、重载、换装及场景切换。用户确认原生采集 Hook 创建失败后可在同一进程手动重试。自动重试的五档间隔和停止条件通过离线故障注入验证。
 - [同穿戴补测](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/MergeAndTest-13.md)中，姿态自然过期和模拟一次来源失效均使 `blink_L` 恢复至接管前的 0.35 并解锁，新有效姿态到达后重新接管。未观察到游戏自然返回 `SourceLost`。

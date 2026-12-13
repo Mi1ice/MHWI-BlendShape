@@ -9,7 +9,7 @@
 | 几何特征层（`facial_expression/geometry/`） | 已准入的标准姿态与测量请求 | 在统一参考骨架上按需计算左右睑隙、齿间距、下颌开向角和中央唇隙，逐项报告有效性。 |
 | 语义信号层（`facial_expression/semantic/`） | 信号请求和同一姿态的几何测量 | 给出所需测量，计算 `jawOpen`、`lipOpen`、`blink.L/R` 强度并逐路返回状态。 |
 | 表情映射层（`facial_expression/mapping/`） | 显式绑定及同一次求值的语义信号 | 合并语义请求，逐键返回状态与目标权重。 |
-| 执行适配层（`facial_expression/execution/`） | 当前穿戴、网格资格、有效绑定与原生采集入口 | 按需更新，按键保存原权重，通过通用接口批写和恢复。 |
+| 执行适配层（`facial_expression/execution/`） | 用户绑定、当前穿戴、选择句柄、键目录与原生采集入口 | 解析当前目标，按穿戴和键保存原权重，通过通用接口批写和恢复。 |
 | Panel（`MHWI-BlendShape-Panel.dll`） | 用户操作与装备 C API | 管理装备选择、手动权重读写、预览重载、原生采集与自动会话，执行手动互斥。 |
 
 ## 调用方向

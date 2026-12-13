@@ -145,8 +145,7 @@ class Session {
         e.handle = slot.handle;
     }
 
-    template<class Eligible>
-    bool Refresh(Eligible& eligible) {
+    bool Refresh() {
         bool any = false;
         std::array<bool, MHWI_EQUIPMENT_SLOTS> checked{};
         std::array<MHWI_EquipmentInfo, MHWI_EQUIPMENT_SLOTS> info{};
@@ -162,7 +161,7 @@ class Session {
                 for (auto& mesh : slot.meshes) mesh.attempted = false;
             }
             Resolve(e, slot, current);
-            const bool allowed = enabled && e.selected && e.handle && eligible(target, e.wear, e.handle);
+            const bool allowed = enabled && e.selected && e.handle;
             if (!allowed) e.Stop();
             const bool active = allowed && !e.restoring;
             if (!active || !e.active) e.mapped = {};
@@ -318,16 +317,15 @@ public:
         return std::any_of(entries.begin(), entries.end(), [](const Entry& e) { return e.original.has_value(); });
     }
 
-    // One capture instance per session. The caller owns the PoseUpdate scratch
-    // and supplies the current mesh eligibility, independent of the key name.
-    template<class Capture, class PoseUpdate, class Eligible>
-    void Update(Capture& capture, PoseUpdate& update, Eligible&& eligible, Timing* counters = nullptr) {
+    // One capture instance per session. The caller owns the PoseUpdate scratch.
+    template<class Capture, class PoseUpdate>
+    void Update(Capture& capture, PoseUpdate& update, Timing* counters = nullptr) {
         timing = counters;
         if (entries.empty() || (!enabled && !HasControl())) {
             diagnostics = {};
             return;
         }
-        if (!Refresh(eligible)) {
+        if (!Refresh()) {
             diagnostics = {};
             return Apply(nullptr);
         }
