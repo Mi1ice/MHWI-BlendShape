@@ -213,15 +213,19 @@ int wmain(int argc, wchar_t** argv) {
     // Exercise the real widgets with ImGui input and the worker command queue.
     state.enumerate = true;
     assert(!tick() && state.slots[MHWI_WAIST].confirmed.size() == 2);
+    assert(session.Unbind(mouth));
+    assert(session.Bind({mouth, m::Rule::LipOpen}) == m::BindResult::Added);
     float retryOffset{};
-    auto page = [&](bool picker) {
+    auto page = [&](bool picker, const char* transcript = nullptr) {
         ImGui::NewFrame();
         ImGui::SetNextWindowSize(ImVec2(850, 600));
         ImGui::Begin("expressions");
         const auto origin = ImGui::GetCursorScreenPos();
         retryOffset = ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing();
+        if (transcript) ImGui::LogToFile(-1, transcript);
         if (picker) morphgui::expressionCombo(state, m::Rule::BlinkRight);
         else morphgui::expressionPage(state);
+        if (transcript) ImGui::LogFinish();
         ImGui::End();
         ImGui::Render();
         tick();
@@ -236,8 +240,20 @@ int wmain(int argc, wchar_t** argv) {
         io.AddMouseButtonEvent(0, false);
         page(picker);
     };
+    ++source.sequence;
     click(false);
     assert(state.enabled && session.Last().status);
+    const auto transcript = dir / "expressions.txt";
+    page(false, transcript.u8string().c_str());
+    std::ifstream log(transcript);
+    const std::string text{std::istreambuf_iterator<char>(log), {}};
+    const auto left = text.find("BlinkLeft"), right = text.find("BlinkRight"), lip = text.find("LipOpen");
+    assert(left < right && right < lip && lip != std::string::npos);
+    assert(text.find("加宽", left) < right && text.find("眉", lip) != std::string::npos);
+    assert(text.find("未请求", right) < lip && text.find("未请求", lip) == std::string::npos);
+    for (const auto* hidden : {"JawOpen", "MouthOpen", "下颌张开", "完整张嘴", "几何测量", "绑定目标"})
+        assert(text.find(hidden) == std::string::npos);
+    std::puts("PASS ImGui shows only BlinkLeft, BlinkRight and LipOpen with their bound keys");
     using Installation = morphgui::Expressions::Installation;
     state.installation = Installation::Failed;
     click(false, retryOffset);

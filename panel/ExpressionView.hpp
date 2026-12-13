@@ -5,7 +5,7 @@
 
 namespace morphgui {
 inline constexpr const char* equipmentParts[]{"身体", "腕部", "腰部", "头部", "腿部"};
-inline constexpr const char* expressionNames[]{"左眼闭合", "右眼闭合", "下颌张开", "嘴唇分离", "完整张嘴"};
+inline constexpr const char* expressionNames[]{"BlinkLeft", "BlinkRight", "JawOpen", "LipOpen", "MouthOpen"};
 
 inline void expressionCombo(Expressions& state, mapping::Rule rule) {
     const auto entries = state.session->Entries();
@@ -66,7 +66,7 @@ inline void expressionCombo(Expressions& state, mapping::Rule rule) {
                     });
                 ImGui::SameLine();
                 ImGui::TextUnformatted(name.c_str());
-                if (other) { ImGui::SameLine(); ImGui::TextDisabled("已绑定%s", expressionNames[int(it->binding.rule)]); }
+                if (other) { ImGui::SameLine(); ImGui::TextDisabled("已绑定 %s", expressionNames[int(it->binding.rule)]); }
                 ImGui::PopID();
                 ImGui::EndDisabled();
             }
@@ -77,53 +77,6 @@ inline void expressionCombo(Expressions& state, mapping::Rule rule) {
     }
     if (!any) ImGui::TextDisabled("等待可用的形态键");
     ImGui::EndCombo();
-}
-
-inline void expressionTargets(Expressions& state) {
-    if (state.session->Entries().empty()) return;
-    ImGui::SeparatorText("绑定目标");
-    for (const auto& e : state.session->Entries()) {
-        const auto& b = e.binding;
-        const auto& key = b.target;
-        ImGui::PushID(key.model.c_str());
-        ImGui::PushID(static_cast<int>(key.mesh));
-        ImGui::PushID(key.name.c_str());
-        ImGui::Text("%s · %s / %u", expressionNames[int(b.rule)], equipmentParts[key.part], key.mesh);
-        ImGui::SameLine();
-        ui::Line(key.name.c_str());
-        if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s\n%s", key.model.c_str(), key.name.c_str());
-        if (e.selected) {
-            if (ImGui::SmallButton("解绑"))
-                state.post([&state, key] { state.session->Unbind(key); });
-            ImGui::SameLine();
-            float peak = static_cast<float>(b.peak);
-            ImGui::SetNextItemWidth(86);
-            if (ImGui::InputFloat("峰值", &peak, 0, 0, "%.6g", ImGuiInputTextFlags_EnterReturnsTrue) &&
-                peak > 0 && peak <= 1 && peak != static_cast<float>(b.peak)) {
-                state.post([&state, key, rule = b.rule, peak] {
-                    if (state.session->Unbind(key)) state.session->Bind({key, rule, peak});
-                });
-            }
-            if (ImGui::IsItemHovered()) ImGui::SetTooltip("输入大于 0 且不超过 1 的峰值，回车确认");
-            ImGui::SameLine();
-        }
-        if (e.restoring) ImGui::TextColored(ui::Color(ui::Tone::Warning), "%s",
-            !e.handle ? "待恢复 · 等待目标" : e.writeFailed ? "待恢复 · 写入失败" : "待恢复");
-        else if (!state.enabled) ImGui::TextDisabled("已关闭");
-        else if (!e.handle) ImGui::TextDisabled("目标不可用");
-        else if (!e.active) ImGui::TextDisabled("请在列表确认网格用途");
-        else if (e.readFailed || e.writeFailed)
-            ImGui::TextColored(ui::Color(ui::Tone::Warning), "%s · %s", e.readFailed ? "原值读取失败" : "写入失败",
-                               e.original ? "仍受控" : "未接管");
-        else ImGui::TextUnformatted(e.original ? "自动控制" : "等待有效姿态");
-        if (e.mapped.status == semantic::Status::Valid) {
-            ImGui::SameLine();
-            ImGui::Text("映射 %.4f", e.mapped.weight);
-        }
-        ImGui::PopID();
-        ImGui::PopID();
-        ImGui::PopID();
-    }
 }
 
 inline void expressionPage(Expressions& state) {
@@ -166,36 +119,24 @@ inline void expressionPage(Expressions& state) {
         ImGui::TableSetupColumn("信号", ImGuiTableColumnFlags_WidthFixed);
         ImGui::TableHeadersRow();
         const auto& s = d.signals;
-        const semantic::Signal signals[]{s.blinkLeft, s.blinkRight, s.jawOpen, s.lipOpen};
-        constexpr const char* states[]{"未请求", "不支持", "不可用", "无效"};
-        for (int i = 0; i < int(std::size(expressionNames)); ++i) {
-            ImGui::PushID(i);
+        const auto row = [&](mapping::Rule rule, const semantic::Signal& signal) {
+            constexpr const char* states[]{"未请求", "不支持", "不可用", "无效"};
+            ImGui::PushID(int(rule));
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(expressionNames[i]);
+            ImGui::TextUnformatted(expressionNames[int(rule)]);
             ImGui::TableSetColumnIndex(1);
-            expressionCombo(state, static_cast<mapping::Rule>(i));
+            expressionCombo(state, rule);
             ImGui::TableSetColumnIndex(2);
-            if (i == int(mapping::Rule::MouthOpen)) ImGui::TextDisabled("两者取小");
-            else if (signals[i].status == semantic::Status::Valid) ImGui::Text("%.4f", signals[i].value);
-            else ImGui::TextDisabled("%s", states[int(signals[i].status)]);
+            if (signal.status == semantic::Status::Valid) ImGui::Text("%.4f", signal.value);
+            else ImGui::TextDisabled("%s", states[int(signal.status)]);
             ImGui::PopID();
-        }
+        };
+        row(mapping::Rule::BlinkLeft, s.blinkLeft);
+        row(mapping::Rule::BlinkRight, s.blinkRight);
+        row(mapping::Rule::LipOpen, s.lipOpen);
         ImGui::EndTable();
     }
-    if (ImGui::TreeNode("几何测量")) {
-        auto field = [](const char* label, const auto& m) {
-            if (m.status == facial_expression::geometry::Status::Valid) ImGui::Text("%s  %.3f", label, m.value);
-            else ImGui::TextDisabled("%s  —", label);
-        };
-        field("左眼平均睑隙 mm", d.eyes.left.meanMm);
-        field("右眼平均睑隙 mm", d.eyes.right.meanMm);
-        field("齿间距 mm", d.mouth.toothGapMm);
-        field("开颌角度", d.mouth.jawPitchDeg);
-        field("中央唇隙 mm", d.mouth.centralLipGapMm);
-        ImGui::TreePop();
-    }
-    expressionTargets(state);
 }
 }
