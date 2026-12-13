@@ -127,7 +127,9 @@ foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping', 'execution') {
 
 ### 执行适配层离线验收
 
-产品提交 `1d02f16` 在独立宿主中通过接管、恢复、重载、换装及故障回归。从标准姿态到 Runtime 请求共核对 1,953,104 组输入，覆盖 16 种请求组合。另用 Kaguya 头部和 Lazuli 身体的三个网格核对八键读回及 48 次 WARP 深度和颜色绘制。新版自动表情尚未在游戏内验收。
+产品提交 `1d02f16` 在独立宿主中通过接管、恢复、重载、换装及故障回归。从标准姿态到 Runtime 请求共核对 1,953,104 组输入，覆盖 16 种请求组合。另用 Kaguya 头部和 Lazuli 身体的三个网格核对八键读回及 48 次 WARP 深度和颜色绘制。
+
+用户已确认原生采集 Hook 创建失败后可在游戏内手动重试。自动重试的五档间隔和停止条件已通过离线故障注入验证。表情过渡、同穿戴输入失效恢复及部分性能项仍待验证。[实机记录](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md)
 
 八键重复序号、新姿态同值和变值批写的离线耗时中位数分别为 0.2、2.0 和 8.0 µs。夹具预置穿戴，未计入真实采集、游戏内装备扫描或 GPU 帧耗时。[实验结果与计时条件](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md) · [研究仓复现步骤](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md#5-复现与证据边界)
 
