@@ -1,5 +1,6 @@
 #pragma once
 #include "Player.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -46,6 +47,13 @@ struct AppearanceContext {
     std::array<unsigned char, 3> headFlags{};
     bool operator==(const AppearanceContext&) const = default;
 };
+
+inline bool SameAppearance(const AppearanceContext& a, const AppearanceContext& b) {
+    // The raw parameter block includes the layer 0 animation ID at 0xB0–0xB1.
+    return std::equal(a.parameters.begin(), a.parameters.begin() + 0xB0, b.parameters.begin()) &&
+           std::equal(a.parameters.begin() + 0xB2, a.parameters.end(), b.parameters.begin() + 0xB2) &&
+           a.headScale == b.headScale && a.headFlags == b.headFlags;
+}
 
 struct FaceFrame {
     uint64_t sequence{};
@@ -147,7 +155,7 @@ inline PoseStatus CheckFaceFrame(const FaceFrame& frame, PoseStatus result,
                                  uint64_t lastSequence, int64_t now, int64_t maxAge) {
     if (result != PoseStatus::Ready && result != PoseStatus::Partial) return result;
     if (frame.source != current) return PoseStatus::IdentityChanged;
-    if (frame.appearance != appearance) return PoseStatus::AppearanceChanged;
+    if (!SameAppearance(frame.appearance, appearance)) return PoseStatus::AppearanceChanged;
     if (now < frame.ticks || now - frame.ticks > maxAge) return PoseStatus::Stale;
     return frame.sequence > lastSequence ? result : PoseStatus::NoUpdate;
 }

@@ -101,7 +101,7 @@ class FacePoseCapture {
             AppearanceContext appearance;
             if (!ReadAppearance(identity, appearance)) status = PoseStatus::SourceLost;
             else if (establishAppearance) update.frame.appearance = appearance;
-            else if (update.frame.appearance != appearance) status = PoseStatus::AppearanceChanged;
+            else if (!SameAppearance(update.frame.appearance, appearance)) status = PoseStatus::AppearanceChanged;
         }
         if (status == PoseStatus::Ready) return true;
         update.status = status;

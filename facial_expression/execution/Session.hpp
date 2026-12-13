@@ -346,7 +346,7 @@ public:
         seen = std::max(seen, sample.sequence);
         if (status == PoseStatus::NoUpdate) return Apply(nullptr);
         if ((status != PoseStatus::Ready && status != PoseStatus::Partial) ||
-            (hasSource && (source != sample.source || appearance != sample.appearance))) {
+            (hasSource && (source != sample.source || !native::SameAppearance(appearance, sample.appearance)))) {
             StopAll();
             diagnostics = {status, sample.sequence};
             return Apply(nullptr);

@@ -43,14 +43,33 @@ struct Sample {
 struct Source {
     uint64_t sequence{};
     int64_t now{};
+    n::AppearanceContext current{};
     n::PoseStatus Latest(uint64_t seen, Sample& sample) const {
         sample.frame.sequence = sequence;
-        return n::CheckFaceFrame(sample.frame, n::PoseStatus::Ready, {}, {}, seen, now, 100);
+        return n::CheckFaceFrame(sample.frame, n::PoseStatus::Ready, {}, current, seen, now, 100);
     }
 };
 }
 
 int main() {
+    n::FaceFrame frame{};
+    frame.sequence = 1;
+    auto check = [&](n::AppearanceContext current) {
+        return n::CheckFaceFrame(frame, n::PoseStatus::Ready, {}, current, 0, 0, 100);
+    };
+    for (size_t i = 0; i < frame.appearance.parameters.size(); ++i) {
+        auto changed = frame.appearance;
+        changed.parameters[i] = 1;
+        const bool animation = i == 0xB0 || i == 0xB1;
+        assert(check(changed) == (animation ? n::PoseStatus::Ready : n::PoseStatus::AppearanceChanged));
+    }
+    auto changed = frame.appearance;
+    changed.headScale[1] = 1;
+    assert(check(changed) == n::PoseStatus::AppearanceChanged);
+    changed = frame.appearance;
+    changed.headFlags[2] = 1;
+    assert(check(changed) == n::PoseStatus::AppearanceChanged);
+
     Sample sample;
     auto& pose = sample.standard.pose;
     for (const auto& bone : g::bones) {
@@ -96,4 +115,31 @@ int main() {
     tick();
     assert(!session.HasControl() && weight == .4f && reads == 2 && writes == 4);
     std::puts("PASS failed drive waits for a fresh pose, expired restore retries after unbind and disable");
+
+    source.now = 0;
+    session.Enable(true);
+    assert(session.Bind({target, m::Rule::BlinkLeft}) == m::BindResult::Added);
+    ++source.sequence;
+    tick();
+    assert(session.Controls(7, target));
+    const auto before = writes;
+    // Clip 482 changes both bytes during capture and across successive samples.
+    sample.frame.appearance.parameters[0xB0] = 0xE2;
+    sample.frame.appearance.parameters[0xB1] = 1;
+    ++source.sequence;
+    tick();
+    assert(session.Last().status == n::PoseStatus::Ready && session.Controls(7, target));
+    assert(writes == before && sample.frame.appearance.parameters[0xB0] == 0xE2 &&
+           sample.frame.appearance.parameters[0xB1] == 1);
+    sample.frame.appearance.parameters[0x90] = 1;
+    source.current = sample.frame.appearance;
+    ++source.sequence;
+    tick();
+    assert(!session.HasControl() && weight == .4f && writes == before + 1);
+    tick();
+    assert(!session.HasControl());
+    ++source.sequence;
+    tick();
+    assert(session.Controls(7, target));
+    std::puts("PASS animation preserves control, appearance change restores until a fresh pose");
 }
