@@ -24,10 +24,14 @@ struct View {
     MHWI_EquipmentInfo info{};
     uint64_t wear{};
     std::vector<uint32_t> counts;
-    std::vector<std::optional<float>> weights;
+    struct Weight { float value{}; bool mixed{}; };
+    std::vector<std::optional<Weight>> weights;
+    char search[256]{};
+    std::vector<uint32_t> filtered;
+    bool resetScroll{};
     uint32_t status{}, first{}, limit{};
     bool refresh{};
-    uint32_t part = MHWI_BODY, mesh = 0;
+    uint32_t part = MHWI_BODY, mesh = panel::allMeshes;
     bool connected = false;
     const char* notice = "";
     ui::Tone tone = ui::Tone::Muted;
@@ -41,20 +45,40 @@ struct View {
         noticeMesh = mesh;
     }
 
+    void filterKeys() {
+        filtered.clear();
+        const std::string_view query(search);
+        for (uint32_t i = 0; i < preview.keys.size(); ++i)
+            if (matchesKey(preview.keys[i].name, query)) filtered.push_back(i);
+        first = 0;
+        limit = 32;
+        resetScroll = true;
+    }
+
+    bool controlled(uint32_t index) const {
+        const auto& key = preview.keys[index];
+        mapping::Target target{part, 0, info.model_path, key.name};
+        for (const auto& member : key.members) {
+            target.mesh = member.mesh;
+            if (expressions.session->Controls(wear, target)) return true;
+        }
+        return false;
+    }
+
     void edit(uint32_t index, float weight) {
         if (!std::isfinite(weight) || weight < 0 || weight > 1) {
             message("请输入 0 到 1 之间的权重。", ui::Tone::Warning, preview.handle);
             return;
         }
         const auto handle = preview.handle;
-        const mapping::Target target{part, preview.ordinal, info.model_path, preview.names.at(index)};
-        expressions.post([this, handle, target, index, weight] {
+        expressions.post([this, handle, slot = part, ordinal = mesh, index, weight] {
             const auto current = preview.api.wear(handle);
-            if (!current || handle != preview.handle || preview.ordinal != target.mesh) {
+            if (!current || current != wear || handle != preview.handle || handle != info.generation || part != slot ||
+                mesh != ordinal || preview.ordinal != ordinal) {
                 message("选择已过期，请重新选择目标。", ui::Tone::Warning, 0);
                 return;
             }
-            if (expressions.session->Controls(current, target)) {
+            if (controlled(index)) {
                 message("自动控制或待恢复中，无法手动编辑。", ui::Tone::Warning, handle);
                 return;
             }
@@ -70,7 +94,7 @@ struct View {
         refresh = false;
         info = {};
         if (!preview.api.at(part, &info) || !info.model_path[0] || !info.mesh_count) return;
-        if (mesh >= info.mesh_count) mesh = 0;
+        if (mesh >= info.mesh_count) mesh = panel::allMeshes;
         if (preview.handle != info.generation) {
             counts.resize(info.mesh_count);
             for (uint32_t i = 0; i < info.mesh_count; ++i)
@@ -79,18 +103,18 @@ struct View {
             if (!wear) { info = {}; return; }
         }
         if (preview.handle != info.generation || preview.ordinal != mesh) {
-            if (!preview.select(info.generation, mesh)) return;
-            weights.assign(preview.names.size(), {});
-            first = 0;
-            limit = 32;
+            if (!preview.select(info, mesh)) return;
+            weights.assign(preview.keys.size(), {});
+            filterKeys();
         }
         if (weights.empty()) {
-            if (!preview.api.status(info.generation, mesh, &status)) status = UINT32_MAX;
+            if (mesh != panel::allMeshes && !preview.api.status(info.generation, mesh, &status)) status = UINT32_MAX;
             return;
         }
-        for (uint32_t i = first; i < limit && i < weights.size(); ++i) {
-            float value{};
-            if (preview.read(i, value)) weights[i] = value;
+        for (uint32_t row = first; row < limit && row < filtered.size(); ++row) {
+            const auto i = filtered[row];
+            Weight value;
+            if (preview.read(i, value.value, &value.mixed)) weights[i] = value;
             else weights[i].reset();
         }
     }
@@ -98,6 +122,7 @@ struct View {
     void rows() {
         if (!ImGui::BeginTable("shape-keys", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
             ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY, ImVec2(0, -1))) return;
+        if (resetScroll) { ImGui::SetScrollY(0.f); resetScroll = false; }
         ImGui::TableSetupColumn("形态键", ImGuiTableColumnFlags_WidthStretch, 1.3f);
         ImGui::TableSetupColumn("权重", ImGuiTableColumnFlags_WidthStretch, 1.8f);
         ImGui::TableSetupScrollFreeze(0, 1);
@@ -105,33 +130,42 @@ struct View {
         ImGui::PushID(reinterpret_cast<const void*>(static_cast<uintptr_t>(preview.handle)));
         ImGui::PushID(static_cast<int>(mesh));
         ImGuiListClipper clipper;
-        clipper.Begin(static_cast<int>(preview.names.size()), ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().CellPadding.y);
-        first = static_cast<uint32_t>(weights.size());
+        clipper.Begin(static_cast<int>(filtered.size()), ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().CellPadding.y);
+        first = static_cast<uint32_t>(filtered.size());
         limit = 0;
-        while (clipper.Step()) for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-            first = std::min(first, static_cast<uint32_t>(i));
-            limit = static_cast<uint32_t>(i + 1);
-            ImGui::PushID(i);
+        while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
+            first = std::min(first, static_cast<uint32_t>(row));
+            limit = static_cast<uint32_t>(row + 1);
+            const auto i = filtered[row];
+            ImGui::PushID(static_cast<int>(i));
             ImGui::TableNextRow(0, ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().CellPadding.y);
             ImGui::TableSetColumnIndex(0);
             ImGui::AlignTextToFramePadding();
-            ui::Line(preview.names[i].c_str());
+            ui::Line(preview.keys[i].name.c_str());
             ImGui::TableSetColumnIndex(1);
-            if (expressions.session->Controls(wear, {part, mesh, info.model_path, preview.names[i]})) {
+            if (controlled(i)) {
                 ImGui::TextDisabled("自动控制 / 待恢复");
-                if (weights[i]) { ImGui::SameLine(); ImGui::Text("%.4f", *weights[i]); }
+                if (weights[i]) {
+                    ImGui::SameLine();
+                    if (weights[i]->mixed) ImGui::TextDisabled("多值");
+                    else ImGui::Text("%.4f", weights[i]->value);
+                }
             } else if (weights[i]) {
-                float value = *weights[i];
+                float value = weights[i]->value;
+                const bool mixed = weights[i]->mixed;
                 const float width = ImGui::GetContentRegionAvail().x;
                 const float field = ImGui::CalcTextSize("0.0000000").x + 2 * ImGui::GetStyle().FramePadding.x;
                 const bool beside = width > 2 * field;
                 ImGui::SetNextItemWidth(beside ? width - field - ImGui::GetStyle().ItemInnerSpacing.x : width);
-                if (ImGui::SliderFloat("##slider", &value, 0, 1, "", ImGuiSliderFlags_AlwaysClamp |
-                    ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_NoInput)) edit(i, value);
+                if (ImGui::SliderFloat("##slider", &value, 0, 1, mixed ? "多值" : "", ImGuiSliderFlags_AlwaysClamp |
+                    ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_NoInput) ||
+                    (mixed && ImGui::IsItemClicked())) edit(i, value);
                 if (beside) ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
                 ImGui::SetNextItemWidth(beside ? field : width);
+                ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
                 if (ImGui::InputFloat("##weight", &value, 0, 0, "%.7g", ImGuiInputTextFlags_EnterReturnsTrue))
                     edit(i, value);
+                ImGui::PopItemFlag();
             } else ui::Line("等待读取", ui::Tone::Muted);
             ImGui::PopID();
         }
@@ -167,7 +201,8 @@ struct View {
             for (uint32_t i = 0; i < std::size(equipmentParts); ++i) {
                 if (ImGui::Selectable(equipmentParts[i], i == part) && part != i) {
                     part = i;
-                    mesh = 0;
+                    mesh = panel::allMeshes;
+                    search[0] = '\0';
                     info = {};
                     notice = "";
                 }
@@ -180,8 +215,10 @@ struct View {
         }
         ui::Line(info.model_path, ui::Tone::Muted);
         if (!info.mesh_count) { ui::Line("没有 LOD 0 子网格。"); return; }
-        if (mesh >= info.mesh_count) mesh = 0;
-        if (ImGui::BeginCombo("LOD 0 子网格", std::to_string(mesh).c_str())) {
+        if (mesh >= info.mesh_count) mesh = panel::allMeshes;
+        const bool all = mesh == panel::allMeshes;
+        if (ImGui::BeginCombo("LOD 0 子网格", all ? "全部子网格" : std::to_string(mesh).c_str())) {
+            if (ImGui::Selectable("全部子网格", all)) { mesh = panel::allMeshes; notice = ""; }
             for (uint32_t i = 0; i < info.mesh_count; ++i) {
                 const std::string label = std::to_string(i) + "   (" + std::to_string(counts[i]) + " 个键)";
                 if (ImGui::Selectable(label.c_str(), i == mesh)) { mesh = i; notice = ""; }
@@ -190,12 +227,15 @@ struct View {
         }
         if (preview.handle != info.generation || preview.ordinal != mesh) { ui::Line("等待读取。"); return; }
         if (noticeHandle && (noticeHandle != info.generation || noticeMesh != mesh)) notice = "";
-        if (preview.names.empty()) {
+        if (preview.keys.empty()) {
+            if (all) { ui::Line("此部位没有可用的形态键。", ui::Tone::Muted); return; }
             constexpr const char* states[]{"未配置形态键。", "没有可用的键。", "无法读取数据文件。",
                                             "数据文件格式无效。", "基础网格不匹配。"};
             ui::Line(status < std::size(states) ? states[status] : "状态未知。");
             return;
         }
+        const auto width = ImGui::GetContentRegionAvail().x;
+        ImGui::BeginDisabled(all);
         if (ImGui::Button("重载当前子网格")) {
             expressions.post([this, handle = preview.handle, ordinal = mesh, slot = part] {
                 const int result = preview.api.reload(handle, ordinal);
@@ -205,8 +245,16 @@ struct View {
                         current.generation);
             });
         }
+        ImGui::EndDisabled();
+        if (all && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("请先选择要重载的子网格");
+        const float searchWidth = (std::min)(width * .37f, ImGui::GetFontSize() * 20);
+        ImGui::SameLine(0, (std::max)(ImGui::GetStyle().ItemSpacing.x, width - ImGui::GetItemRectSize().x - searchWidth));
+        ImGui::SetNextItemWidth(-1);
+        if (ImGui::InputTextWithHint("##key-search", "搜索形态键", search, sizeof(search))) filterKeys();
         if (*notice && noticeHandle) { ImGui::PushStyleColor(ImGuiCol_Text, ui::Color(tone)); ImGui::TextWrapped("%s", notice); ImGui::PopStyleColor(); }
-        rows();
+        if (filtered.empty()) ui::Line("没有匹配的形态键。", ui::Tone::Muted);
+        else rows();
     }
 };
 }

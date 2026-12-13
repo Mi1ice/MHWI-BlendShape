@@ -7,6 +7,12 @@ namespace morphgui {
 inline constexpr const char* equipmentParts[]{"身体", "腕部", "腰部", "头部", "腿部"};
 inline constexpr const char* expressionNames[]{"BlinkLeft", "BlinkRight", "JawOpen", "LipOpen", "MouthOpen"};
 
+inline bool matchesKey(std::string_view name, std::string_view query) {
+    const auto fold = [](char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
+    return query.empty() || std::search(name.begin(), name.end(), query.begin(), query.end(),
+        [&](char a, char b) { return fold(a) == fold(b); }) != name.end();
+}
+
 inline void expressionCombo(Expressions& state, mapping::Rule rule) {
     const auto entries = state.session->Entries();
     size_t count = 0;
@@ -26,7 +32,6 @@ inline void expressionCombo(Expressions& state, mapping::Rule rule) {
     ImGui::SetNextItemWidth(-1);
     ImGui::InputTextWithHint("##search", "搜索形态键", search, sizeof(search));
     const std::string_view query(search);
-    const auto fold = [](char c) { return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c; };
     bool any = false;
     for (uint32_t part = 0; part < state.slots.size(); ++part) {
         auto& slot = state.slots[part];
@@ -38,8 +43,7 @@ inline void expressionCombo(Expressions& state, mapping::Rule rule) {
             bool heading = true;
             bool allowed = slot.allows(slot.wear, mesh);
             for (const auto& name : slot.meshes[mesh]) {
-                if (!query.empty() && std::search(name.begin(), name.end(), query.begin(), query.end(),
-                    [&](char a, char b) { return fold(a) == fold(b); }) == name.end()) continue;
+                if (!matchesKey(name, query)) continue;
                 if (heading) {
                     ImGui::SeparatorText((std::string(equipmentParts[part]) + " · 子网格 " + std::to_string(mesh)).c_str());
                     ImGui::TextDisabled("%s", slot.model.c_str());

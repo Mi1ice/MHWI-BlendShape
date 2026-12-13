@@ -23,7 +23,9 @@ struct Source {
 };
 
 static bool reject;
+static uint32_t lastWriteCount;
 static int writeBatch(const MHWI_EquipmentWrite* writes, uint32_t count, uint32_t* part) {
+    lastWriteCount = count;
     return reject ? MHWI_GROUP_REJECTED : MHWI_SetEquipmentKeys(writes, count, part);
 }
 
@@ -78,7 +80,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::string first = "0 0 0 0 0 0 0 817 2316 684224 158994 32 "
         "ca8b5255c1845dbc56bb8ab577ab3a422b3c7494c1720bf2d8b5453ad6d28664 "
         "45bf9698e3868f650d8118e7c4dc473b0fe72ce6a3b2a50dbfd7077ea9f6092b "
-        "1\n\"眉\" all 0 1 0\nend\n";
+        "4\n\"眉\" all 0 1 0\nend\n\"AA\" all 1 0 0\nend\n\"加宽\" all 2 0 0\nend\n\"aa\" all 3 0 0\nend\n";
     auto fixture = [&](const std::string& keys) { write_fixture(file, {{0, first}, {1, header + keys}}); };
     fixture("1\n\"加宽\" all 2 0 0\nend\n");
     discover_installed_equipment();
@@ -89,8 +91,8 @@ int wmain(int argc, wchar_t** argv) {
     assert(MHWI_SetEquipmentKey(waist.generation, 1, 0, .6f));
     panel::Preview preview;
     assert(preview.api.connect(GetModuleHandleW(nullptr)));
-    assert(preview.select(waist.generation, 1));
-    assert(preview.names == std::vector<std::string>{"加宽"});
+    assert(preview.select(waist, 1));
+    assert(preview.keys.size() == 1 && preview.keys[0].name == "加宽");
     float weight{};
     assert(preview.read(0, weight) && weight == .6f);
     std::puts("PASS first panel read sees independent writer's 0.6");
@@ -98,15 +100,15 @@ int wmain(int argc, wchar_t** argv) {
     preview = {};
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 0, &weight) && weight == .8f);
     assert(preview.api.connect(GetModuleHandleW(nullptr)));
-    assert(preview.select(waist.generation, 1));
+    assert(preview.select(waist, 1));
     assert(preview.read(0, weight) && weight == .8f);
     std::puts("PASS adjust to 0.8, close and reopen");
     fixture("2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n");
     assert(preview.reload() == MHWI_PREVIEW_LOADED);
     assert(preview.set(0, 1.f) != MHWI_GROUP_ACCEPTED);
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
-    assert(preview.select(waist.generation, 1));
-    assert((preview.names == std::vector<std::string>{"收紧", "加宽"}));
+    assert(preview.select(waist, 1));
+    assert(preview.keys.size() == 2 && preview.keys[0].name == "收紧" && preview.keys[1].name == "加宽");
     assert(preview.read(0, weight) && weight == 0);
     assert(preview.read(1, weight) && weight == .8f);
     std::ofstream(file) << "truncated";
@@ -121,7 +123,6 @@ int wmain(int argc, wchar_t** argv) {
     morphgui::View view;
     view.connected = true;
     view.part = MHWI_WAIST;
-    view.mesh = 1;
     view.preview.api = preview.api;
     view.preview.api.write = writeBatch;
     view.refreshPreview();
@@ -141,6 +142,33 @@ int wmain(int argc, wchar_t** argv) {
     auto tick = [&](bool available = true) { return state.update(view.preview.api, source, sample, available); };
     state.enumerate = true;
     assert(!tick());
+    assert(view.mesh == panel::allMeshes && view.preview.keys.size() == 5);
+    assert(view.preview.keys[2].name == "加宽" && view.preview.keys[2].members.size() == 2);
+    assert(view.weights[2] && view.weights[2]->mixed);
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 0, 2, &weight) && weight == 0);
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .8f);
+    strcpy_s(view.search, "aA");
+    view.filterKeys();
+    assert((view.filtered == std::vector<uint32_t>{1, 3}));
+    strcpy_s(view.search, "宽");
+    view.filterKeys();
+    assert(view.filtered == std::vector<uint32_t>{2});
+    reject = true;
+    view.edit(view.filtered.front(), .5f);
+    assert(!tick() && lastWriteCount == 2);
+    view.refreshPreview();
+    assert(view.weights[2]->mixed);
+    reject = false;
+    view.edit(view.filtered.front(), .8f);
+    assert(!tick() && lastWriteCount == 2);
+    view.refreshPreview();
+    assert(!view.weights[2]->mixed && view.weights[2]->value == .8f);
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 0, 0, &weight) && weight == 0);
+    view.search[0] = '\0';
+    view.mesh = 1;
+    view.refreshPreview();
+    assert(view.filtered.size() == 2);
+    std::puts("PASS default merged keys, exact names, search, mixed values and one grouped write");
     const m::Target lid{MHWI_WAIST, 1, model, "加宽"}, mouth{MHWI_WAIST, 0, model, "眉"};
     auto& session = *state.session;
     state.post([&] {
@@ -162,6 +190,14 @@ int wmain(int argc, wchar_t** argv) {
     assert(tick() && state.counters.samples == 1 && state.counters.batches == 1);
     assert(view.preview.read(1, weight) && weight == driven);
     assert(view.preview.read(0, weight) && weight == .3f);
+    view.mesh = panel::allMeshes;
+    view.refreshPreview();
+    assert(view.controlled(2));
+    view.edit(2, .9f);
+    assert(tick() && std::strstr(view.notice, "自动控制"));
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 0, 2, &weight) && weight == .8f);
+    view.mesh = 1;
+    view.refreshPreview();
     std::puts("PASS mesh approval, multi-target mapping, duplicate pose, manual lock and independent key");
     state.post([&] { state.enable(false); });
     reject = true;
@@ -180,12 +216,17 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("PASS failed restore retains lock after disable, retry, manual edit and controlled stop");
     view.edit(1, .8f);
     assert(!tick());
+    view.mesh = panel::allMeshes;
+    view.refreshPreview();
+    assert(view.weights[2] && !view.weights[2]->mixed);
+    view.edit(2, .2f);
     fixture("1\n\"加宽\" all 3 0 0\nend\n");
     assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation, 1) == MHWI_PREVIEW_LOADED);
-    view.edit(0, .2f);
     assert(!tick());
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 0, &weight) && weight == .8f);
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 0, 2, &weight) && weight == .8f);
+    std::puts("PASS automatic control and expired selection block the entire merged edit");
 
     ImGui::CreateContext();
     auto& io = ImGui::GetIO();
@@ -210,6 +251,51 @@ int wmain(int argc, wchar_t** argv) {
         assert(text.find("选择已过期，请重新选择目标。") != std::string::npos);
     };
     expectStaleNotice("after-reload.txt");
+    assert(MHWI_SetEquipmentKey(waist.generation, 0, 2, .25f));
+    view.notice = "";
+    auto equipmentPage = [&] {
+        view.refreshPreview();
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(10, 10));
+        ImGui::SetNextWindowSize(ImVec2(850, 600));
+        ImGui::Begin("equipment");
+        const auto origin = ImGui::GetCursorScreenPos();
+        view.equipment();
+        ImGui::End();
+        ImGui::Render();
+        assert(!tick());
+        return origin;
+    };
+    const auto equipmentOrigin = equipmentPage();
+    const auto searchY = equipmentOrigin.y + 2 * ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing();
+    auto clickEquipment = [&](float x, float y) {
+        io.AddMousePosEvent(equipmentOrigin.x + x, y);
+        equipmentPage();
+        io.AddMouseButtonEvent(0, true);
+        equipmentPage();
+        io.AddMouseButtonEvent(0, false);
+        equipmentPage();
+    };
+    clickEquipment(750, searchY + 6);
+    io.AddInputCharactersUTF8("宽");
+    equipmentPage();
+    assert(view.filtered == std::vector<uint32_t>{2} && view.weights[2]->mixed);
+    const auto tableY = searchY + ImGui::GetFrameHeightWithSpacing();
+    const auto rowY = tableY + ImGui::GetTextLineHeight() + 3 * ImGui::GetStyle().CellPadding.y + 6;
+    clickEquipment(500, rowY);
+    assert(lastWriteCount == 2 && !view.weights[2]->mixed);
+    assert(view.weights[2]->value != .25f && view.weights[2]->value != .8f);
+    assert(MHWI_SetEquipmentKey(waist.generation, 0, 2, 0));
+    clickEquipment(800, rowY);
+    io.AddInputCharactersUTF8("0");
+    equipmentPage();
+    assert(view.weights[2]->mixed);
+    io.AddKeyEvent(ImGuiKey_Enter, true);
+    equipmentPage();
+    io.AddKeyEvent(ImGuiKey_Enter, false);
+    equipmentPage();
+    assert(!view.weights[2]->mixed && view.weights[2]->value == 0);
+    std::puts("PASS ImGui search, slider and numeric input update both meshes after key reorder");
     // Exercise the real widgets with ImGui input and the worker command queue.
     state.enumerate = true;
     assert(!tick() && state.slots[MHWI_WAIST].confirmed.size() == 2);
