@@ -2,7 +2,7 @@
 
 ## 目前待进行的事项
 
-自动表情的原生数据层、几何特征层和首批三路语义信号已验收。中央分唇与表情映射已通过离线验收。[执行适配](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/ExecutionAdapterLayer.md)已通过独立宿主离线审查。正式 Panel 已接入自动表情并保留手动预览，剩余项目见[实机验证工单](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md)。FE-001、FE-002 与 Rearrange-001 保留旧实现的验收记录。 [当前表情架构](docs/architecture/FacialExpression.md)
+自动表情的原生数据层、几何特征层和首批三路语义信号已验收。中央分唇与表情映射已通过离线验收。[执行适配](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/ExecutionAdapterLayer.md)已通过独立宿主离线审查。正式 Panel 已接入自动表情并保留手动预览，[实机验证工单](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md)已验收关闭。FE-001、FE-002 与 Rearrange-001 保留旧实现的验收记录。 [当前表情架构](docs/architecture/FacialExpression.md)
 
 ## 开发与跟踪事项
 
@@ -28,7 +28,7 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
-| P1 | Deferred | **眨眼、张嘴统一入口。** 旧入口随自动控制链移除。 | 下游表情驱动具备接入条件后再评估。 |
+| P1 | Closed | **眨眼、张嘴统一入口。** [自动表情页](panel/README.md#自动表情)支持左右眼、下颌、分唇和完整张嘴绑定。 | 2026-12-13 随 Merge&Test 验收关闭。 |
 | P2 | Open | **TR-09 · 面板呈现队列。** 更换呈现队列后，面板可能继续向旧队列提交。受测设置中尚无触发记录。[技术审查](../MHWI-BlendShapeResearch/docs/review/post-compatibility-technical-review.md) | 在支持的设置下切换显示配置并能复现面板故障时，记录设置并核对队列是否更换。 |
 | P3 | Deferred | **UX-03 · 面板独立发展。** 当前面板用于公开 API 测试。[面板说明](panel/README.md) | 功能扩展和界面改进待有具体使用需求时单独排期。影响现有测试功能的故障按实际影响跟踪。 |
 
@@ -36,11 +36,12 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
+| P1 | Closed | **[Merge&Test · 正式集成与实机验证](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md)。** 多目标驱动、手动互斥、过渡观感及同穿戴失效恢复通过，性能评估完成。 | 2026-12-13 验收关闭。姿态发布间隔、在线转离线时的装备枚举、批写分配与极端表情限制已归档为[非阻塞观察项](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md#十非阻塞观察项)。 |
 | P1 | Closed | **原生数据层的解耦。** 原生姿态采集及外观标准化通过独立探针验证。旧表情链已移除。 [当前状态](facial_expression/README.md) · [清理报告](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/NativeDataLayer-Cleanup.md) | 2026-12-12 审查通过。 |
-| P1 | Closed | **几何特征层。** 共用稀疏几何、三项口部测量、独立左右眼睑隙及扩展验证均已验收。扫描 135 个有效 Action，回放 61,909 份标准姿态，保留新内外侧眼睑点。成本仅做离线评估，尚无实机帧预算。 [任务记录](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/GeometricFeatureLayer.md) · [全动作验证与选点](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-04.md) | 2026-12-12 验收关闭。 |
+| P1 | Closed | **几何特征层。** 共用稀疏几何、三项口部测量、独立左右眼睑隙及扩展验证均已验收。扫描 135 个有效 Action，回放 61,909 份标准姿态，保留新内外侧眼睑点。该阶段仅做离线成本评估。 [任务记录](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/GeometricFeatureLayer.md) · [全动作验证与选点](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-04.md) | 2026-12-12 验收关闭。 |
 | P1 | Closed | **表情映射层。** 已实现显式多目标映射、`lipOpen` 及完整张嘴联合规则。保留事件槽一帧闭唇偏差。 [工单](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/ExpressionMappingLayer.md) | 2026-12-12 审查通过，离线验收关闭。 |
-| P1 | Closed | **执行适配层。** 独立宿主已验证按穿戴接管、批写和恢复。正式 Panel 的实机验收单独跟踪。 [审查记录](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md#6-需求与正确性审查) | 2026-12-12 离线审查通过，R-01 至 R-03 暂缓处理。 |
-| P1 | Closed | **语义信号层。** `jawOpen` 采用 `linearOnset`，`blink.L/R` 采用 C2。三路独立有效性、几何回归和扩展性评估通过审查。保留 Action 107 右眼偏差及其他语义歧义，实机表现与性能未验证。 [任务记录](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/SemanticSignalLayer.md) · [统一验证与实机关注项](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md) | 2026-12-12 离线验收关闭。 |
+| P1 | Closed | **执行适配层。** 独立宿主已验证按穿戴接管、批写和恢复。正式 Panel 的实机验收见 Merge&Test。 [审查记录](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md#6-需求与正确性审查) | 2026-12-12 离线审查通过，R-01 至 R-03 暂缓处理。 |
+| P1 | Closed | **语义信号层。** `jawOpen` 采用 `linearOnset`，`blink.L/R` 采用 C2。三路独立有效性、几何回归和扩展性评估通过审查。该阶段仅完成离线验证，保留 Action 107 右眼偏差及其他语义歧义。 [任务记录](../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/SemanticSignalLayer.md) · [统一验证与实机关注项](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md) | 2026-12-12 离线验收关闭。 |
 | — | Closed | **FE-002 · 执行机制简化与多网格控制恢复。** Kaguya 与 Lazuli 实机验收通过，覆盖跨部位批量、原权重恢复、重载和换装。 [实机验收](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002-multi-target.md#实机验收) | 2026-12-11 验收关闭。 |
 | — | Deferred | **目标网格有效蒙皮分类。** 研究保留实际解码条件、骨骼映射、职责和父链判定。同网格的骨骼表情与自动形态键表情须互斥。 [调查](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002.md) | 出现原生局部面部骨骼影响的装备目标及实际使用需求时，复核支持边界。 |
 | — | Closed | **Rearrange-001 · 模块迁移与 Runtime 通用性。** 表情职责迁入 `facial_expression/`（`1ea7b28`），Runtime 提供网格证据和临时覆盖（`27ec42a`）。独立客户端已在腕部普通键验证覆盖、撤销与到期恢复。 [最终验收](../MHWI-BlendShapeResearch/docs/task/Rearrange-001.md#最终验收与关闭记录) | 2026-12-10 验收关闭。 |

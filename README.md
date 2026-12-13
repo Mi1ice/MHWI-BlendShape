@@ -26,7 +26,7 @@ SDK包（`sdk`）：提供校验器、API 头文件及示例。供开发使用�
 
 [API 测试面板](panel/README.md)（`api-test-panel`）支持游戏内手动调权、重载和自动表情。原生采集 Hook 创建失败时，面板支持自动和手动重试。
 
-当前分支的[表情模块](facial_expression/README.md#执行适配层)可将下颌开合、中央分唇和左右眼闭合映射到装备形态键。独立宿主已在离线测试中通过[装备 API](docs/API.md)批量写入权重并恢复原值。游戏内表情效果和性能仍在验证。
+当前分支的[表情模块](facial_expression/README.md#执行适配层)可将下颌开合、中央分唇和左右眼闭合映射到装备形态键。正式 Panel 已在受测装备上通过[实机验收](facial_expression/README.md#正式-panel-实机验收)，覆盖多目标驱动、手动互斥、原权重恢复和表情过渡，并完成性能采样。
 
 切换人物面部与头发显示（`FaceHairToggle`）：切换人物面部与头发显示，供测试使用。
 

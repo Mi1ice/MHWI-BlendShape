@@ -1,6 +1,6 @@
 # 自动表情模块
 
-模块从标准骨骼姿态按需计算几何测量、下颌与分唇、左右眼闭合强度及显式绑定目标的权重。[正式 Panel](../panel/README.md) 已接入，实机待验。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
+模块从标准骨骼姿态按需计算几何测量、下颌与分唇、左右眼闭合强度及显式绑定目标的权重。[正式 Panel](../panel/README.md) 已通过[受测场景的实机验收](#正式-panel-实机验收)。 [架构](../docs/architecture/FacialExpression.md) · [技术规范](../docs/standards/FacialExpression.md)
 
 ## 原生数据层
 
@@ -129,9 +129,16 @@ foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping', 'execution') {
 
 产品提交 `1d02f16` 在独立宿主中通过接管、恢复、重载、换装及故障回归。从标准姿态到 Runtime 请求共核对 1,953,104 组输入，覆盖 16 种请求组合。另用 Kaguya 头部和 Lazuli 身体的三个网格核对八键读回及 48 次 WARP 深度和颜色绘制。
 
-用户已确认原生采集 Hook 创建失败后可在游戏内手动重试。自动重试的五档间隔和停止条件已通过离线故障注入验证。表情过渡、同穿戴输入失效恢复及部分性能项仍待验证。[实机记录](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md)
-
 八键重复序号、新姿态同值和变值批写的离线耗时中位数分别为 0.2、2.0 和 8.0 µs。夹具预置穿戴，未计入真实采集、游戏内装备扫描或 GPU 帧耗时。[实验结果与计时条件](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md) · [研究仓复现步骤](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/ExecutionAdapterLayer-results.md#5-复现与证据边界)
+
+### 正式 Panel 实机验收
+
+2026-12-13，[Merge&Test](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md) 验收关闭。范围为 Steam Build 15539686、本地女性基础脸 `f_face000` 及本轮受测装备和动作。
+
+- [实机功能](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/MergeAndTest-01.md)覆盖多目标驱动、手动互斥、隐藏面板、重载、换装及场景切换。用户确认原生采集 Hook 创建失败后可在同一进程手动重试。自动重试的五档间隔和停止条件通过离线故障注入验证。
+- [同穿戴补测](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/MergeAndTest-13.md)中，姿态自然过期和模拟一次来源失效均使 `blink_L` 恢复至接管前的 0.35 并解锁，新有效姿态到达后重新接管。未观察到游戏自然返回 `SourceLost`。
+- [视觉复测](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/MergeAndTest-05.md#mt-exp-003--修复后视觉复测)中，用户在小屋休息、「摇头」和桑拿动作中均未见抖动。三次观察无同步逐帧采样。
+- 已安装采集 Hook 后，关闭自动表情、单目标和三目标各测 30 秒，平均 Present 间隔分别为 4.8428、4.8391、4.8425 ms。另在单左眼场景补测回调、映射和批写分配，结果含探针影响。[非阻塞观察项](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md#十非阻塞观察项)
 
 ### 表情映射与四路信号
 
@@ -151,4 +158,4 @@ foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping', 'execution') {
 
 首批三路语义信号于 2026-12-12 通过离线验收。正式仓 `9056c78` 在上述 120,287 份姿态上逐一核对 8 种请求组合，11 项几何测量值均与基线一致。另对 44,546 对归档样本核验同外观重复、跨外观和原生过渡表现。下颌另有 5 个事件动画槽的 1,782 帧验证，未用于眼睑语义评分。
 
-迁移时分别对照了 [60,160 帧下颌结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-02C.md)和 [240,574 个单眼结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-03A.md)。该阶段的三路组合路径从生成测量请求到返回强度，离线单次计时中位数为 1.4 µs。复测仍有原因未明的孤立峰值。目标模型表情效果和游戏内性能尚未验证。 [统一验证与复现](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md) · [扩展流程与实机关注项](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md#5-扩展性和后续实机关注项)
+迁移时分别对照了 [60,160 帧下颌结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-02C.md)和 [240,574 个单眼结果](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-03A.md)。该阶段的三路组合路径从生成测量请求到返回强度，离线单次计时中位数为 1.4 µs。复测仍有原因未明的孤立峰值。该阶段仅验证离线算法，后续实机结果见[正式 Panel 实机验收](#正式-panel-实机验收)。 [统一验证与复现](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md) · [扩展流程与实机关注项](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md#5-扩展性和后续实机关注项)
