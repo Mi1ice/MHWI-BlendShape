@@ -135,7 +135,19 @@ inline void expressionPage(Expressions& state) {
     const auto& d = state.session->Last();
     constexpr const char* poses[]{"无新帧", "不完整", "不支持", "来源丢失", "身份变化", "外观变化",
                                   "姿态无效", "就绪", "部分有效", "已过期"};
-    if (state.installFailed) ui::Line("原生采集安装失败，请检查游戏版本及探针冲突。", ui::Tone::Error);
+    using Installation = Expressions::Installation;
+    if (state.installation == Installation::CreateFailed) {
+        const bool exhausted = state.autoRetries == state.retrySeconds.size();
+        if (exhausted) ui::Line("自动重试已结束，可稍后手动重试。", ui::Tone::Error);
+        else if (!d.status) ui::Line("自动重试已暂停，等待符合条件的目标。", ui::Tone::Muted);
+        else ImGui::TextColored(ui::Color(ui::Tone::Error), "原生采集 Hook 创建失败，%lld 秒后自动重试（%zu/%zu）",
+                                std::chrono::ceil<std::chrono::seconds>(state.retryRemaining).count(),
+                                state.autoRetries + 1, state.retrySeconds.size());
+        if (d.status && ImGui::Button(exhausted ? "重试安装" : "立即重试"))
+            state.post([&state] { state.installation = Installation::Pending; });
+    } else if (state.installation == Installation::Failed)
+        ui::Line("原生采集校验或启用失败，本次游戏中已停止安装。", ui::Tone::Error);
+    else if (state.installation == Installation::Installing) ImGui::TextUnformatted("正在安装原生采集…");
     else ImGui::Text("原生姿态 · %s   更新 #%llu", d.status ? poses[int(*d.status)] : "空闲", d.sequence);
     if (state.measure && state.seconds > 0) {
         const auto mean = [](Expressions::Timing::Clock::duration t, unsigned n) {

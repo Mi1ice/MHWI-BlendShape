@@ -4,6 +4,7 @@
 #include "SupportedImage.hpp"
 #include <atomic>
 #include <safetyhook.hpp>
+#include <utility>
 
 namespace facial_expression::native {
 
@@ -351,12 +352,11 @@ public:
     FacePoseCapture& operator=(const FacePoseCapture&) = delete;
 
     // The owner pins its module and keeps this observer alive until game exit.
-    bool Install(uintptr_t image) {
+    bool Install(uintptr_t image, bool* createFailed = nullptr) {
+        if (createFailed) *createFailed = false;
         if (active_ || !SupportedImage(image)) return false;
         LARGE_INTEGER frequency{};
         if (!QueryPerformanceFrequency(&frequency)) return false;
-        maxAge_ = frequency.QuadPart / 10;
-        image_ = image;
         const Site sites[]{
             {0x1FBCF90, "80bb6105000000750e", 7, Begin},
             {0x1FAE400, "40574883ec40488b81700b0000", 6, EnterCopy},
@@ -373,12 +373,21 @@ public:
             {0x204DBA0, "e86bd5c8fe", 5, LateHead},
         };
         static_assert(std::size(sites) == std::tuple_size_v<decltype(hooks_)>);
-        for (size_t i = 0; i < hooks_.size(); ++i) {
+        // Keep disabled hooks local so every preparation failure releases the whole batch.
+        decltype(hooks_) prepared{};
+        for (size_t i = 0; i < prepared.size(); ++i) {
             const auto& site = sites[i];
             if (!HexEqual(image + site.rva, site.bytes)) return false;
-            hooks_[i] = safetyhook::create_mid(image + site.rva, site.callback, SafetyHookMid::StartDisabled);
-            if (!hooks_[i] || hooks_[i].original_bytes().size() != site.displaced) return false;
+            prepared[i] = safetyhook::create_mid(image + site.rva, site.callback, SafetyHookMid::StartDisabled);
+            if (!prepared[i]) {
+                if (createFailed) *createFailed = true;
+                return false;
+            }
+            if (prepared[i].original_bytes().size() != site.displaced) return false;
         }
+        hooks_ = std::move(prepared);
+        maxAge_ = frequency.QuadPart / 10;
+        image_ = image;
         active_ = this;
         for (auto& hook : hooks_) {
             if (hook.enable()) continue;

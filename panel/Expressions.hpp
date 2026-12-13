@@ -22,11 +22,45 @@ struct Expressions {
     };
     std::array<Slot, MHWI_EQUIPMENT_SLOTS> slots;
     std::optional<execution::Session> session;
-    bool enabled{}, enumerate{}, measure{}, installFailed{};
+    enum class Installation { Pending, Installing, Ready, CreateFailed, Failed };
+    Installation installation{Installation::Pending};
+    bool enabled{}, enumerate{}, measure{};
     HANDLE wake{};
     std::vector<std::function<void()>> commands;
 
     using Timing = execution::Timing;
+    using Clock = Timing::Clock;
+    static constexpr std::array<unsigned, 5> retrySeconds{2, 8, 20, 30, 60};
+    size_t autoRetries{};
+    Clock::duration retryRemaining{};
+    std::optional<Clock::time_point> retryTick;
+
+    void finishInstall(bool installed, bool createFailed, Clock::time_point now) {
+        installation = installed ? Installation::Ready :
+            createFailed ? Installation::CreateFailed : Installation::Failed;
+        if (installation == Installation::CreateFailed && autoRetries < retrySeconds.size()) {
+            retryRemaining = std::chrono::seconds(retrySeconds[autoRetries]);
+            retryTick = now;
+        } else {
+            retryTick.reset();
+            retryRemaining = {};
+        }
+    }
+
+    bool takeAutoRetry(bool eligible, Clock::time_point now) {
+        if (installation != Installation::CreateFailed || autoRetries == retrySeconds.size()) return false;
+        // Freeze the remaining interval while the session has no eligible target.
+        if (retryTick) retryRemaining -= now - *retryTick;
+        if (!eligible) {
+            retryTick.reset();
+            return false;
+        }
+        retryTick = now;
+        if (retryRemaining > Clock::duration::zero()) return false;
+        ++autoRetries;
+        return true;
+    }
+
     Timing counters{}, last{};
     Timing::Clock::time_point start{};
     Timing::Clock::duration updates{}, lastUpdates{};

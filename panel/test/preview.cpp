@@ -27,7 +27,42 @@ static int writeBatch(const MHWI_EquipmentWrite* writes, uint32_t count, uint32_
     return reject ? MHWI_GROUP_REJECTED : MHWI_SetEquipmentKeys(writes, count, part);
 }
 
+static void checkInstallRetries() {
+    using namespace std::chrono_literals;
+    using Expressions = morphgui::Expressions;
+    Expressions state;
+    Expressions::Clock::time_point now{};
+    state.finishInstall(false, true, now);
+    for (const auto delay : {2s, 8s, 20s, 30s, 60s}) {
+        now += delay;
+        assert(!state.takeAutoRetry(true, now - 1ms));
+        assert(state.takeAutoRetry(true, now));
+        state.finishInstall(false, true, now);
+    }
+    assert(state.autoRetries == 5 && !state.takeAutoRetry(true, now + 1h));
+    state.finishInstall(false, true, now + 1h);
+    assert(!state.takeAutoRetry(true, now + 2h));
+
+    Expressions paused;
+    paused.finishInstall(false, true, now);
+    assert(!paused.takeAutoRetry(false, now + 1s));
+    now += 1h;
+    assert(!paused.takeAutoRetry(true, now));
+    assert(paused.takeAutoRetry(true, now + 1s));
+    paused.finishInstall(false, true, now + 1s);
+    // A manual failure restarts the 8-second delay without changing the budget.
+    paused.finishInstall(false, true, now + 4s);
+    assert(paused.autoRetries == 1 && !paused.takeAutoRetry(true, now + 11999ms));
+    assert(paused.takeAutoRetry(true, now + 12s));
+    paused.finishInstall(true, false, now + 12s);
+    assert(!paused.takeAutoRetry(true, now + 1h));
+    paused.finishInstall(false, false, now + 12s);
+    assert(!paused.takeAutoRetry(true, now + 1h));
+    std::puts("PASS five installation retries, pause, manual restart, exhaustion and terminal states");
+}
+
 int wmain(int argc, wchar_t** argv) {
+    checkInstallRetries();
     assert(argc == 3); // packed index, fresh working directory
     std::ifstream index{std::filesystem::path(argv[1])};
     installed_equipment.packed.read(index);
@@ -178,11 +213,13 @@ int wmain(int argc, wchar_t** argv) {
     // Exercise the real widgets with ImGui input and the worker command queue.
     state.enumerate = true;
     assert(!tick() && state.slots[MHWI_WAIST].confirmed.size() == 2);
+    float retryOffset{};
     auto page = [&](bool picker) {
         ImGui::NewFrame();
         ImGui::SetNextWindowSize(ImVec2(850, 600));
         ImGui::Begin("expressions");
         const auto origin = ImGui::GetCursorScreenPos();
+        retryOffset = ImGui::GetFrameHeightWithSpacing() + ImGui::GetTextLineHeightWithSpacing();
         if (picker) morphgui::expressionCombo(state, m::Rule::BlinkRight);
         else morphgui::expressionPage(state);
         ImGui::End();
@@ -190,9 +227,9 @@ int wmain(int argc, wchar_t** argv) {
         tick();
         return origin;
     };
-    auto click = [&](bool picker) {
+    auto click = [&](bool picker, float offset = 0) {
         const auto pos = page(picker);
-        io.AddMousePosEvent(pos.x + 6, pos.y + 6);
+        io.AddMousePosEvent(pos.x + 6, pos.y + offset + 6);
         page(picker);
         io.AddMouseButtonEvent(0, true);
         page(picker);
@@ -200,7 +237,21 @@ int wmain(int argc, wchar_t** argv) {
         page(picker);
     };
     click(false);
-    assert(state.enabled);
+    assert(state.enabled && session.Last().status);
+    using Installation = morphgui::Expressions::Installation;
+    state.installation = Installation::Failed;
+    click(false, retryOffset);
+    assert(state.installation == Installation::Failed);
+    state.finishInstall(false, true, morphgui::Expressions::Clock::now());
+    page(false);
+    assert(state.installation == Installation::CreateFailed);
+    click(false, retryOffset);
+    assert(state.installation == Installation::Pending && state.autoRetries == 0);
+    state.autoRetries = state.retrySeconds.size();
+    state.finishInstall(false, true, morphgui::Expressions::Clock::now());
+    click(false, retryOffset);
+    assert(state.installation == Installation::Pending && state.autoRetries == 5);
+    std::puts("PASS ImGui manual retry during countdown and after exhaustion");
     click(false);
     assert(!state.enabled);
     click(true);

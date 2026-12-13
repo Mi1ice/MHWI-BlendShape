@@ -252,7 +252,7 @@ bool Install(HINSTANCE module){
 void RunExpressions() {
     auto& view = state->renderer.view;
     auto& expressions = view.expressions;
-    bool attempted = false;
+    using Installation = Expressions::Installation;
     DWORD delay = INFINITE;
     while (WaitForSingleObject(expressions.wake, delay) != WAIT_FAILED) {
         bool install = false;
@@ -268,16 +268,19 @@ void RunExpressions() {
             if (available && view.refresh) view.refreshPreview();
             if (!available && !active) return;
             delay = active ? 8 : INFINITE;
-            install = !attempted && expressions.session->Last().status.has_value();
+            const bool eligible = expressions.session->Last().status.has_value();
+            install = expressions.installation == Installation::Pending && eligible;
+            if (expressions.installation == Installation::CreateFailed)
+                install = expressions.takeAutoRetry(eligible, Expressions::Clock::now());
+            if (install) expressions.installation = Installation::Installing;
         }
-        // First eligible target only. Image validation and hook installation must
-        // not hold the GUI mutex. The pinned State owns the hooks until exit.
+        // Keep image validation and hook installation outside the GUI mutex.
         if (install) {
-            attempted = true;
             const auto image = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-            const bool installed = state->capture.Install(image);
+            bool createFailed{};
+            const bool installed = state->capture.Install(image, &createFailed);
             std::scoped_lock lock(state->input.gui);
-            expressions.installFailed = !installed;
+            expressions.finishInstall(installed, createFailed, Expressions::Clock::now());
         }
     }
 }
