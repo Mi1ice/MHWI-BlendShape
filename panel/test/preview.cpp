@@ -16,10 +16,13 @@ struct Sample {
 struct Source {
     uint64_t sequence{};
     unsigned calls{};
+    n::Selection selected{};
+    void SetTarget(n::Selection target) { selected = target; }
     n::PoseStatus Latest(uint64_t seen, Sample& sample) {
         ++calls;
         sample.frame.sequence = sequence;
-        return n::CheckFaceFrame(sample.frame, n::PoseStatus::Ready, {}, {}, seen, 0, 100);
+        sample.frame.source.selection = selected;
+        return n::CheckFaceFrame(sample.frame, n::PoseStatus::Ready, sample.frame.source, {}, seen, 0, 100);
     }
 };
 
@@ -209,6 +212,17 @@ int wmain(int argc, wchar_t** argv) {
     assert(view.filtered.size() == 2);
     std::puts("PASS default merged keys, exact names, search, mixed values and one grouped write");
     const m::Target lid{MHWI_WAIST, 1, model, "加宽"}, mouth{MHWI_WAIST, 0, model, "眉"};
+    {
+        auto manual = preview.api;
+        manual.snapshot = nullptr;
+        morphgui::Expressions legacy;
+        legacy.update(manual, source, sample, true);
+        legacy.session->Bind({lid, m::Rule::BlinkLeft});
+        legacy.enable(true);
+        assert(!legacy.update(manual, source, sample, true) && !legacy.enabled && !source.calls);
+        assert(manual.wear(waist.generation));
+        std::puts("PASS missing snapshot disables automatic capture and preserves manual access");
+    }
     auto& session = *state.session;
     state.post([&] {
         state.enable(true);

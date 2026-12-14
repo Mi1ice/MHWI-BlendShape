@@ -12,12 +12,16 @@ namespace {
 float weight = .25f;
 uint64_t handle = 1;
 unsigned reads{}, writes{};
-bool reject{};
+bool reject{}, unavailable{};
+uint64_t targetId = 1;
 const x::EquipmentApi equipment{
-    [](uint32_t part, MHWI_EquipmentInfo* info) {
-        assert(part == MHWI_HEAD);
-        *info = handle == 2 ? MHWI_EquipmentInfo{handle, 1, "other.mod3"}
-                            : MHWI_EquipmentInfo{handle, 1, "test.mod3"};
+    [](MHWI_CharacterSnapshot* snapshot) {
+        if (unavailable) return 0;
+        snapshot->target_id = targetId;
+        snapshot->player_address = 0x100000;
+        snapshot->wear[MHWI_HEAD] = handle + 6;
+        snapshot->equipment[MHWI_HEAD] = handle == 2 ? MHWI_EquipmentInfo{handle, 1, "other.mod3"}
+                                                     : MHWI_EquipmentInfo{handle, 1, "test.mod3"};
         return 1;
     },
     [](uint64_t selection) -> uint64_t { return selection == handle ? handle + 6 : 0; },
@@ -46,9 +50,13 @@ struct Source {
     uint64_t sequence{};
     int64_t now{};
     n::AppearanceContext current{};
+    n::Selection selected{};
+    bool delayed{};
+    void SetTarget(n::Selection target) { if (!delayed) selected = target; }
     n::PoseStatus Latest(uint64_t seen, Sample& sample) const {
         sample.frame.sequence = sequence;
-        return n::CheckFaceFrame(sample.frame, n::PoseStatus::Ready, {}, current, seen, now, 100);
+        sample.frame.source.selection = selected;
+        return n::CheckFaceFrame(sample.frame, n::PoseStatus::Ready, sample.frame.source, current, seen, now, 100);
     }
 };
 }
@@ -164,4 +172,31 @@ int main() {
     tick();
     assert(!session.HasControl() && writes == previousWrites + 2 && weight == .8f);
     std::puts("PASS same key on another model stays untouched, new wear drops a pending restore");
+
+    session.Enable(true);
+    ++source.sequence;
+    tick();
+    assert(session.HasControl());
+    const auto accepted = writes;
+    unavailable = true;
+    const auto old = source.selected;
+    tick();
+    assert(session.HasControl() && writes == accepted && !source.selected.player);
+    unavailable = false;
+    source.selected = old;
+    source.delayed = true;
+    ++targetId;
+    ++handle;
+    weight = .75f;
+    ++source.sequence;
+    tick();
+    assert(!session.HasControl() && writes == accepted && weight == .75f);
+    source.delayed = false;
+    ++source.sequence;
+    tick();
+    assert(session.HasControl() && writes == accepted + 1);
+    session.Enable(false);
+    tick();
+    assert(!session.HasControl() && weight == .75f && !source.selected.player);
+    std::puts("PASS missing snapshot pauses restore, delayed old pose rejected after same-address replacement");
 }

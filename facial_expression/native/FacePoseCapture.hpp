@@ -79,6 +79,13 @@ class FacePoseCapture {
     std::atomic_bool installed_{false};
     std::atomic_uint64_t nextSequence_{0};
     SRWLOCK lock_ = SRWLOCK_INIT;
+    Selection target_{};
+    Selection Target() {
+        AcquireSRWLockShared(&lock_);
+        const auto target = target_;
+        ReleaseSRWLockShared(&lock_);
+        return target;
+    }
     PoseUpdate latest_{};
     FaceAppearance normalization_{};
     int64_t maxAge_{};
@@ -96,7 +103,7 @@ class FacePoseCapture {
     static bool SameUpdate(Pending& pending, bool establishAppearance = false) {
         FaceIdentity identity;
         auto& update = pending.update;
-        auto status = ReadFaceIdentity(active_->image_, identity);
+        auto status = ReadFaceIdentity(active_->image_, active_->Target(), identity);
         if (status == PoseStatus::Ready && update.frame.source != identity) status = PoseStatus::IdentityChanged;
         if (status == PoseStatus::Ready) {
             AppearanceContext appearance;
@@ -138,9 +145,10 @@ class FacePoseCapture {
         auto& save = CacheWrite();
         save.controller = 0;
         FaceIdentity source;
-        if (ReadFaceIdentity(capture.image_, source) != PoseStatus::Ready || source.controller != cpu.rcx) return;
+        if (ReadFaceIdentity(capture.image_, capture.Target(), source) != PoseStatus::Ready || source.controller != cpu.rcx) return;
         AcquireSRWLockShared(&capture.lock_);
-        if (capture.latest_.frame.source == source && HasFacePose(capture.latest_.status))
+        if (capture.target_ == source.selection && capture.latest_.frame.source == source &&
+            HasFacePose(capture.latest_.status))
             save.previous = capture.latest_.frame.sequence;
         else save.previous = 0;
         ReleaseSRWLockShared(&capture.lock_);
@@ -155,7 +163,8 @@ class FacePoseCapture {
         if (Ptr(cpu.rbx + 0x7C0) != save.address || !Read(save.address, after)) return;
         auto& capture = *active_;
         AcquireSRWLockExclusive(&capture.lock_);
-        if (capture.latest_.frame.sequence == save.previous &&
+        if (capture.latest_.frame.source.selection == capture.target_ &&
+            capture.latest_.frame.sequence == save.previous &&
             capture.latest_.frame.source.controller == cpu.rbx)
             capture.normalization_.SavedCache(capture.latest_.frame, capture.latest_.standard, save.before, after);
         ReleaseSRWLockExclusive(&capture.lock_);
@@ -163,7 +172,7 @@ class FacePoseCapture {
     static void Begin(SafetyHookContext& cpu) {
         if (!active_->installed_.load(std::memory_order_acquire)) return;
         FaceIdentity source;
-        const auto status = ReadFaceIdentity(active_->image_, source);
+        const auto status = ReadFaceIdentity(active_->image_, active_->Target(), source);
         if (status != PoseStatus::Ready || source.face != cpu.rbx) return;
         auto& pending = Current();
         pending = {};
@@ -338,7 +347,8 @@ class FacePoseCapture {
         }
         auto& capture = *active_;
         AcquireSRWLockExclusive(&capture.lock_);
-        if (update.frame.sequence > capture.latest_.frame.sequence) {
+        if (update.frame.source.selection == capture.target_ &&
+            update.frame.sequence > capture.latest_.frame.sequence) {
             if (HasFacePose(update.status))
                 update.standard = capture.normalization_.Evaluate(update.frame, update.appearance);
             capture.latest_ = update;
@@ -398,13 +408,26 @@ public:
         return true;
     }
 
+    // The single update worker supplies a value copy. Never call the host from a hook.
+    void SetTarget(Selection target) {
+        AcquireSRWLockExclusive(&lock_);
+        if (target_ != target) {
+            target_ = target;
+            // Exclude in-flight updates even on disable/re-enable of the same target.
+            latest_.frame.sequence = nextSequence_.load(std::memory_order_relaxed);
+            latest_.status = PoseStatus::NoUpdate;
+        }
+        ReleaseSRWLockExclusive(&lock_);
+    }
+
     PoseStatus Latest(uint64_t lastSequence, PoseUpdate& out) {
         if (!installed_.load(std::memory_order_acquire)) return PoseStatus::Unsupported;
         AcquireSRWLockShared(&lock_);
         out = latest_;
+        const auto target = target_;
         ReleaseSRWLockShared(&lock_);
         FaceIdentity current;
-        const auto source = ReadFaceIdentity(image_, current);
+        const auto source = ReadFaceIdentity(image_, target, current);
         if (source != PoseStatus::Ready) return source;
         AppearanceContext appearance;
         if (!ReadAppearance(current, appearance)) return PoseStatus::SourceLost;

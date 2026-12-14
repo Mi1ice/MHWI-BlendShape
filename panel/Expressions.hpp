@@ -95,11 +95,12 @@ struct Expressions {
     template<class Capture, class Sample>
     bool update(const panel::EquipmentApi& api, Capture& capture, Sample& sample, bool available) {
         if (!session) session.emplace(execution::EquipmentApi{
-            api.at, api.wear, api.mesh, api.status, api.name, api.weight, api.write});
+            api.snapshot, api.wear, api.mesh, api.status, api.name, api.weight, api.write});
         if (available) {
             for (auto& command : commands) command();
             if (enumerate) catalogue(api);
         } else enable(false);
+        if (!api.snapshot && enabled) enable(false);
         commands.clear();
         enumerate = false;
         const auto begin = measure ? Timing::Clock::now() : Timing::Clock::time_point{};

@@ -100,10 +100,12 @@ inline PoseStatus DecodeFacePose(const BoneRecords& records, FacePose& pose) {
     return partial ? PoseStatus::Partial : PoseStatus::Ready;
 }
 
-inline PoseStatus ReadFaceIdentity(uintptr_t image, FaceIdentity& out) {
+inline PoseStatus ReadFaceIdentity(uintptr_t image, Selection selection, FaceIdentity& out) {
     FaceIdentity identity;
-    if (!Select(Copy, image, identity.selection)) return PoseStatus::SourceLost;
-    const auto player = identity.selection.player;
+    const auto player = selection.player;
+    if (!selection.target || !player || Ptr(player) != image + 0x34A6D18 ||
+        !(Value<uint8_t>(player + 12) & 0x0E)) return PoseStatus::SourceLost;
+    identity.selection = selection;
     identity.bridge = Ptr(player + 0x126C8);
     identity.face = Ptr(identity.bridge + 0x3F0);
     const auto face = identity.face;

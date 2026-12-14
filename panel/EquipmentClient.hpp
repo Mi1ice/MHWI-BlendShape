@@ -7,6 +7,7 @@
 
 namespace panel {
 struct EquipmentApi {
+    decltype(&MHWI_GetCharacterSnapshot) snapshot{};
     decltype(&MHWI_EquipmentAt) at{};
     decltype(&MHWI_EquipmentWear) wear{};
     decltype(&MHWI_EquipmentMesh) mesh{};
@@ -25,7 +26,9 @@ struct EquipmentApi {
     }
 
     bool connect(HMODULE module) {
-        return module && resolve(module, at, "MHWI_EquipmentAt") &&
+        if (!module) return false;
+        resolve(module, snapshot, "MHWI_GetCharacterSnapshot"); // Optional for manual editing.
+        return resolve(module, at, "MHWI_EquipmentAt") &&
             resolve(module, wear, "MHWI_EquipmentWear") &&
             resolve(module, mesh, "MHWI_EquipmentMesh") &&
             resolve(module, status, "MHWI_EquipmentMeshStatus") &&

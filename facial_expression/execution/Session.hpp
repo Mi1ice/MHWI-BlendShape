@@ -7,7 +7,7 @@ namespace facial_expression::execution {
 
 // The host resolves these SDK exports before starting its single update worker.
 struct EquipmentApi {
-    decltype(&MHWI_EquipmentAt) at;
+    decltype(&MHWI_GetCharacterSnapshot) snapshot;
     decltype(&MHWI_EquipmentWear) wear;
     decltype(&MHWI_EquipmentMesh) mesh;
     decltype(&MHWI_EquipmentMeshStatus) status;
@@ -74,6 +74,7 @@ class Session {
     semantic::GeometryRequest need{};
     bool enabled{}, dirty{}, hasSource{};
     uint64_t seen{};
+    native::Selection owner{};
     native::FaceIdentity source{};
     native::AppearanceContext appearance{};
     Diagnostics diagnostics{};
@@ -148,16 +149,35 @@ class Session {
     bool Refresh() {
         bool any = false;
         std::array<bool, MHWI_EQUIPMENT_SLOTS> checked{};
-        std::array<MHWI_EquipmentInfo, MHWI_EQUIPMENT_SLOTS> info{};
+        MHWI_CharacterSnapshot snapshot{};
+        if (api.snapshot && api.snapshot(&snapshot)) {
+            const native::Selection current{snapshot.target_id, snapshot.player_address};
+            if (current != owner) {
+                owner = current;
+                hasSource = false;
+                slots = {};
+                for (auto& e : entries) {
+                    e.Release();
+                    e.handle = e.wear = e.missing = 0;
+                    e.mapped = {};
+                }
+                dirty = true;
+            }
+        } else {
+            // A failed query cannot retire the last owner's pending restores.
+            snapshot = {};
+            StopAll();
+        }
         for (auto& e : entries) {
             const auto& target = e.binding.target;
             auto& slot = slots[target.part];
-            auto& current = info[target.part];
+            const auto& current = snapshot.equipment[target.part];
             if (!checked[target.part]) {
                 checked[target.part] = true;
-                if (!api.at(target.part, &current)) slot = {};
-                else if (slot.handle != current.generation || !slot.wear)
-                    slot = {current.generation, api.wear(current.generation), {}};
+                const auto wear = snapshot.wear[target.part];
+                if (!wear) slot = {};
+                else if (slot.handle != current.generation || slot.wear != wear)
+                    slot = {current.generation, wear, {}};
                 for (auto& mesh : slot.meshes) mesh.attempted = false;
             }
             Resolve(e, slot, current);
@@ -322,10 +342,13 @@ public:
     void Update(Capture& capture, PoseUpdate& update, Timing* counters = nullptr) {
         timing = counters;
         if (entries.empty() || (!enabled && !HasControl())) {
+            capture.SetTarget({});
             diagnostics = {};
             return;
         }
-        if (!Refresh()) {
+        const bool active = Refresh();
+        capture.SetTarget(active ? owner : native::Selection{});
+        if (!active) {
             diagnostics = {};
             return Apply(nullptr);
         }
@@ -344,6 +367,7 @@ public:
         seen = std::max(seen, sample.sequence);
         if (status == PoseStatus::NoUpdate) return Apply(nullptr);
         if ((status != PoseStatus::Ready && status != PoseStatus::Partial) ||
+            sample.source.selection != owner ||
             (hasSource && (source != sample.source || !native::SameAppearance(appearance, sample.appearance)))) {
             StopAll();
             diagnostics = {status, sample.sequence};
