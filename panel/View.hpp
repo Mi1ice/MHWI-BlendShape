@@ -127,10 +127,17 @@ struct View {
         ImGui::TableSetupColumn("权重", ImGuiTableColumnFlags_WidthStretch, 1.8f);
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableHeadersRow();
+        // Reserve the same height for every row, including locked and unread keys.
+        ImGui::TableSetColumnIndex(1);
+        const float width = ImGui::GetContentRegionAvail().x;
+        const float field = ImGui::CalcTextSize("0.0000000").x + 2 * ImGui::GetStyle().FramePadding.x;
+        const bool beside = width > 2 * field;
+        const float rowHeight = ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().CellPadding.y
+            + (beside ? 0.f : ImGui::GetFrameHeightWithSpacing());
         ImGui::PushID(reinterpret_cast<const void*>(static_cast<uintptr_t>(preview.handle)));
         ImGui::PushID(static_cast<int>(mesh));
         ImGuiListClipper clipper;
-        clipper.Begin(static_cast<int>(filtered.size()), ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().CellPadding.y);
+        clipper.Begin(static_cast<int>(filtered.size()), rowHeight);
         first = static_cast<uint32_t>(filtered.size());
         limit = 0;
         while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
@@ -138,7 +145,7 @@ struct View {
             limit = static_cast<uint32_t>(row + 1);
             const auto i = filtered[row];
             ImGui::PushID(static_cast<int>(i));
-            ImGui::TableNextRow(0, ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().CellPadding.y);
+            ImGui::TableNextRow(0, rowHeight);
             ImGui::TableSetColumnIndex(0);
             ImGui::AlignTextToFramePadding();
             ui::Line(preview.keys[i].name.c_str());
@@ -153,9 +160,6 @@ struct View {
             } else if (weights[i]) {
                 float value = weights[i]->value;
                 const bool mixed = weights[i]->mixed;
-                const float width = ImGui::GetContentRegionAvail().x;
-                const float field = ImGui::CalcTextSize("0.0000000").x + 2 * ImGui::GetStyle().FramePadding.x;
-                const bool beside = width > 2 * field;
                 ImGui::SetNextItemWidth(beside ? width - field - ImGui::GetStyle().ItemInnerSpacing.x : width);
                 if (ImGui::SliderFloat("##slider", &value, 0, 1, mixed ? "多值" : "", ImGuiSliderFlags_AlwaysClamp |
                     ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_NoInput) ||

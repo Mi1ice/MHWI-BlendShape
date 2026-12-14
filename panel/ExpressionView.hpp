@@ -73,7 +73,26 @@ inline void expressionCombo(Expressions& state, mapping::Rule rule) {
             ImGui::PopID();
         }
     }
-    if (!any) ImGui::TextDisabled("等待可用的形态键");
+    // A remembered target can be removed even while its model or key is absent.
+    bool missing = false;
+    for (const auto& e : entries) {
+        const auto& target = e.binding.target;
+        if (!e.selected || e.binding.rule != rule || !matchesKey(target.name, query)) continue;
+        const auto& slot = state.slots[target.part];
+        if (slot.handle && slot.model == target.model && target.mesh < slot.meshes.size() &&
+            std::ranges::find(slot.meshes[target.mesh], target.name) != slot.meshes[target.mesh].end()) continue;
+        if (!missing) ImGui::SeparatorText("暂不可用");
+        missing = true;
+        ImGui::TextDisabled("%s · 子网格 %u · %s", equipmentParts[target.part], target.mesh, target.model.c_str());
+        ImGui::PushID(&e);
+        bool selected = true;
+        if (ImGui::Checkbox("##remove", &selected))
+            state.post([&state, target] { state.session->Unbind(target); });
+        ImGui::SameLine();
+        ImGui::TextUnformatted(target.name.c_str());
+        ImGui::PopID();
+    }
+    if (!any && !missing) ImGui::TextDisabled("等待可用的形态键");
     ImGui::EndCombo();
 }
 

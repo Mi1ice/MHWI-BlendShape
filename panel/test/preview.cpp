@@ -1,5 +1,6 @@
 // Run the panel against the same equipment API implementation as the offline host.
 #include "../../facial_expression/mapping/Mapping.hpp"
+#include <imgui_internal.h>
 #include "../../runtime/test/equipment_api_host.h"
 #include "../View.hpp"
 
@@ -27,6 +28,44 @@ static uint32_t lastWriteCount;
 static int writeBatch(const MHWI_EquipmentWrite* writes, uint32_t count, uint32_t* part) {
     lastWriteCount = count;
     return reject ? MHWI_GROUP_REJECTED : MHWI_SetEquipmentKeys(writes, count, part);
+}
+
+static void checkWeightScrolling() {
+    morphgui::View view;
+    view.expressions.session.emplace(morphgui::execution::EquipmentApi{});
+    for (uint32_t i = 0; i < 100; ++i) {
+        view.preview.keys.push_back({std::to_string(i), {{0, i}}});
+        view.weights.push_back(morphgui::View::Weight{.5f, false});
+        view.filtered.push_back(i);
+    }
+    // An unloaded first row must not determine the height of the editable rows.
+    view.weights.front().reset();
+    for (bool narrow : {false, true, false}) {
+        for (int frame = 0; frame < 5; ++frame) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({860, 420});
+            ImGui::Begin("weight scrolling");
+            const auto id = ImGui::GetID("shape-keys");
+            view.rows();
+            auto* table = ImGui::TableFindByID(id);
+            assert(table);
+            // Resize the columns without relying on the platform mouse drag threshold.
+            table->Columns[0].StretchWeight = narrow ? 7.f : 1.f;
+            table->Columns[1].StretchWeight = 1.f;
+            auto* child = table->InnerWindow;
+            ImGui::SetScrollY(child, child->ScrollMax.y);
+            if (frame == 4) {
+                assert(child->Scroll.y == child->ScrollMax.y && view.limit == view.filtered.size());
+                const float height = ImGui::GetFrameHeight() + (narrow ? ImGui::GetFrameHeightWithSpacing() : 0.f);
+                assert(table->RowPosY2 - table->RowPosY1 == height + 2 * ImGui::GetStyle().CellPadding.y);
+                assert(table->RowPosY1 + height <= child->InnerRect.Max.y);
+            }
+            ImGui::End();
+            ImGui::Render();
+        }
+    }
+    std::puts("PASS last editable row remains visible after narrowing and widening the weight column");
 }
 
 static void checkInstallRetries() {
@@ -369,6 +408,16 @@ int wmain(int argc, wchar_t** argv) {
     click(true, firstKey);
     assert(session.Entries().size() == 2);
     std::puts("PASS ImGui toggle, search, bind and unbind directly in the picker");
+    auto closePicker = [&] {
+        io.AddMousePosEvent(io.DisplaySize.x - 1, io.DisplaySize.y - 1);
+        page(true);
+        io.AddMouseButtonEvent(0, true);
+        page(true);
+        io.AddMouseButtonEvent(0, false);
+        page(true);
+        assert(!ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+    };
+    closePicker();
 
     const auto oldWear = MHWI_EquipmentWear(waist.generation);
     assert(MHWI_SetEquipmentKey(waist.generation, 1, 0, .65f));
@@ -389,7 +438,8 @@ int wmain(int argc, wchar_t** argv) {
     ++source.sequence;
     assert(tick() && session.Controls(oldWear, lid));
     view.refreshPreview();
-    equip(0x650000, "pl/f_equip/pl001_0000/wst/mod/f_wst001_0000.mod3", {1}, MHWI_WAIST);
+    const auto otherModel = "pl/f_equip/pl001_0000/wst/mod/f_wst001_0000.mod3";
+    equip(0x650000, otherModel, {1}, MHWI_WAIST);
     view.edit(0, .2f);
     const auto calls = source.calls;
     assert(tick() && !session.HasControl() && source.calls == calls);
@@ -397,7 +447,6 @@ int wmain(int argc, wchar_t** argv) {
     uint32_t count = 99;
     assert(MHWI_EquipmentMesh(waist.generation, 0, &count) && !count);
     expectStaleNotice("after-wear.txt");
-    ImGui::DestroyContext();
     std::puts("PASS rejected edit remains visible after external reload or changing to gear with no keys");
 
     // The picker stays closed throughout the swap. Only a fresh pose can take control.
@@ -414,4 +463,41 @@ int wmain(int argc, wchar_t** argv) {
     assert(session.Unbind(lid) && tick() && !session.Controls(newWear, lid) && session.Controls(newWear, mouth));
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .55f);
     std::puts("PASS unbound model stays idle, returning model takes control and restores only its own weight");
+
+    // Search must select the second missing binding without removing the first one.
+    const m::Target retained{MHWI_WAIST, 1, model, "收紧"};
+    assert(session.Bind({retained, m::Rule::BlinkRight}) == m::BindResult::Added);
+    assert(session.Bind({rightLid, m::Rule::BlinkRight}) == m::BindResult::Added);
+    ++source.sequence;
+    assert(tick() && session.Controls(newWear, rightLid) && session.Controls(newWear, retained));
+    equip(0x850000, otherModel, {1}, MHWI_WAIST);
+    assert(tick() && !session.HasControl());
+    click(true);
+    page(true);
+    assert(state.slots[MHWI_WAIST].meshes.at(0).empty() && session.Entries().size() == 3);
+    io.AddInputCharactersUTF8("AA");
+    page(true);
+    click(true, firstKey);
+    assert(session.Entries().size() == 2 && !session.HasControl());
+    closePicker();
+    equip(0x950000, model, {1, 0, 0, 0, 0, 0, 1}, MHWI_WAIST);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
+    const auto returned = MHWI_EquipmentWear(waist.generation);
+    ++source.sequence;
+    assert(tick() && session.Controls(returned, retained) && session.Controls(returned, mouth));
+    assert(!session.Controls(returned, rightLid));
+    std::puts("PASS remove a filtered unavailable binding and keep it unbound after re-equipping");
+
+    fixture("1\n\"加宽\" all 6 0 0\nend\n");
+    assert(MHWI_ReloadEquipmentPreviewChecked(waist.generation, 1) == MHWI_PREVIEW_LOADED);
+    click(true);
+    page(true);
+    io.AddInputCharactersUTF8("收紧");
+    page(true);
+    click(true, firstKey);
+    assert(session.Entries().size() == 1 && session.Controls(returned, mouth));
+    std::puts("PASS remove a missing key after same-wear reload without releasing another binding");
+    closePicker();
+    checkWeightScrolling();
+    ImGui::DestroyContext();
 }

@@ -7,7 +7,8 @@
 - 表情模块按需计算左右眼闭合 `blink.L/R`、下颌开合 `jawOpen` 和中央分唇 `lipOpen`，四路各自返回强度与有效状态。女性基础脸的离线动画和实机归档回放已通过验收。[验证范围与限制](facial_expression/README.md#验证范围与复现)
 - 新增显式形态键映射。一个信号可驱动多个目标，完整张嘴键取同帧下颌与分唇强度的较小值。[映射规则](facial_expression/README.md#表情映射层) · [技术规范 v0.3.8](docs/standards/FacialExpression.md#v038--2026-12-12)
 - 新增[执行适配层](facial_expression/README.md#执行适配层)，可跨部位和子网格批量调权，按穿戴身份逐键保存和恢复原请求值。独立宿主已通过离线验收。[技术规范 v0.3.9](docs/standards/FacialExpression.md#v039--2026-12-12)
-- [Panel](panel/README.md) 已恢复自动表情页，支持五种映射、逐键峰值、手动互斥、状态与可选计时。已完成受测场景的[实机验收与性能评估](facial_expression/README.md#正式-panel-实机验收)。[当前架构](docs/architecture/FacialExpression.md)
+- [Panel 自动表情页](panel/README.md#自动表情)提供 `BlinkLeft`、`BlinkRight`、`LipOpen` 三项绑定，使用默认峰值 1，支持手动互斥、信号显示与可选计时。[受测场景的实机验收与性能评估](facial_expression/README.md#正式-panel-实机验收) · [当前架构](docs/architecture/FacialExpression.md)
+- 修复换装或重载后无法取消暂不可用绑定的问题。缩窄权重列后，装备形态键列表可滚动至最后一行。
 - 修复动画编号变化被误判为外观变化、导致自动表情在过渡时意外释放权重的问题。
 - 修复原生采集 Hook 创建失败后无法在同一游戏进程中恢复的问题。Panel 会清理未启用的 Hook，最多自动重试 5 次，也可立即手动重试。校验或启用失败时停止安装。
 - 公开装备 ABI 保留原名称、签名及序号。此前未发布的网格证据和临时权重覆盖接口已移除。 [接口契约](docs/API.md#批量权重与画面生效)
