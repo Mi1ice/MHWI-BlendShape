@@ -17,6 +17,19 @@ typedef struct MHWI_EquipmentInfo {
     char model_path[96];
 } MHWI_EquipmentInfo;
 
+/* One current target and its five slots, copied in a single refresh.
+   target_id is opaque and valid only in this process. The borrowed player
+   address confers no lifetime guarantee. Zero wear means unavailable. */
+typedef struct MHWI_CharacterSnapshot {
+    uint64_t target_id;
+    uint64_t player_address;
+    MHWI_EquipmentInfo equipment[MHWI_EQUIPMENT_SLOTS];
+    uint64_t wear[MHWI_EQUIPMENT_SLOTS];
+} MHWI_CharacterSnapshot;
+
+/* Returns 1 even if all slots are unavailable. Failure leaves out untouched. */
+MHWI_EQUIPMENT_API int MHWI_GetCharacterSnapshot(MHWI_CharacterSnapshot* out);
+
 enum { MHWI_PREVIEW_REJECTED, MHWI_PREVIEW_LOADED, MHWI_PREVIEW_RETAINED_UNREADABLE,
        MHWI_PREVIEW_RETAINED_INVALID, MHWI_PREVIEW_RETAINED_BASE_MISMATCH,
        MHWI_PREVIEW_RETAINED_TOO_LARGE };

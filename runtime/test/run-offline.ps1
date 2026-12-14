@@ -28,7 +28,7 @@ try {
     Invoke-Checked $pythonExe @("$PSScriptRoot/install_v4_fixtures.py", $stock, $out)
 
     $flags = @('/nologo','/std:c++17','/EHsc','/W4','/WX','/utf-8','/O2','/MT')
-    foreach ($test in 'shape_file','equipment_abi','mesh_upload','equipment_api','chainmail_keys','equipment_shape_file','equipment_draws','draw_allocation','hook_readiness','author_capacity') {
+    foreach ($test in 'shape_file','character_selection','equipment_abi','mesh_upload','equipment_api','chainmail_keys','equipment_shape_file','equipment_draws','draw_allocation','hook_readiness','author_capacity') {
         $libs = @('bcrypt.lib')
         if ($test -eq 'mesh_upload') { $libs += 'd3d12.lib' }
         if ($test -in 'equipment_draws','draw_allocation','hook_readiness') { $libs += 'd3d12.lib','dxgi.lib','d3dcompiler.lib' }
@@ -69,6 +69,7 @@ try {
     foreach ($logMode in 'off','on') {
         Invoke-Checked ./author_capacity.exe @($packed,"$out/ten/pl/f_equip/pl001_0000/body/mod/f_body001_0000.mhwishape","$out/capacity-$logMode",$stock,$logMode)
     }
+    Invoke-Checked ./character_selection.exe
     Invoke-Checked ./shape_file.exe
     foreach ($folder in 'new','ten') {
         $shapes = @(Get-ChildItem -LiteralPath "$out/$folder" -Recurse -Filter '*.mhwishape' | Sort-Object Name | ForEach-Object FullName)

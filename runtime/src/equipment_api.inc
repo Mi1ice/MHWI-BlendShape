@@ -1,33 +1,46 @@
 namespace {
+mhwi::equipment::Character current_character{};
+uint64_t character_generation{};
+
 void refresh_equipment() {
+    using namespace mhwi::equipment;
     if (!equipment_reader_ready.load()) return;
-    auto read = [](mhwi::equipment::Address address, auto& value) {
+    auto read = [](Address address, auto& value) {
         return address > 0xffff && read_value(address, value);
     };
-    if (catalogue.refresh(read, reinterpret_cast<mhwi::equipment::Address>(GetModuleHandleW(nullptr)))) {
-        installed_equipment.begin_wear(catalogue);
-        forget_equipment_part(MHWI_BODY);
-        for (auto it = pending.begin(); it != pending.end();) {
-            auto pair = it->second.lock();
-            if (!pair || !pair->part) it = pending.erase(it);
-            else ++it;
+    const auto base_address = reinterpret_cast<Address>(GetModuleHandleW(nullptr));
+    const auto scene = read_scene(read, base_address);
+    const bool preview = scene.policy != Policy::master;
+    Players before{};
+    Character target{};
+    if (scene.policy != Policy::switching && discover_players(read, base_address, preview, before))
+        target = select_target(scene, before);
+    if (target.entry.player && !(target == current_character)) ++character_generation;
+
+    auto update_slots = [&] {
+        for (unsigned part = 0; part < MHWI_EQUIPMENT_SLOTS; ++part) {
+            auto& current = part ? attachments[part - 1] : catalogue;
+            if (!current.refresh(read, base_address, target, character_generation, part)) continue;
+            installed_equipment.begin_wear(current, part);
+            forget_equipment_part(part);
+            for (auto it = pending.begin(); it != pending.end();) {
+                auto pair = it->second.lock();
+                if (!pair || pair->part == part) it = pending.erase(it);
+                else ++it;
+            }
+            log("equipment part=%u generation=%llu path=%s records=%u lod0=%zu\n", part, current.generation,
+                current.snapshot.path.data(), current.snapshot.count, current.records.size());
         }
-        log("equipment part=0 generation=%llu path=%s records=%u lod0=%zu\n", catalogue.generation,
-            catalogue.snapshot.path.data(), catalogue.snapshot.count, catalogue.records.size());
+    };
+    update_slots();
+    // The caller holds state_mutex, but game memory can change while resolving the five slots.
+    Players after{};
+    if (target.entry.player && (!discover_players(read, base_address, preview, after) ||
+        !(before == after) || !(scene == read_scene(read, base_address)))) {
+        target = {};
+        update_slots();
     }
-    for (unsigned part = MHWI_ARMS; part < MHWI_EQUIPMENT_SLOTS; ++part) {
-        auto& current = attachments[part - 1];
-        if (!current.refresh(read, reinterpret_cast<mhwi::equipment::Address>(GetModuleHandleW(nullptr)), part)) continue;
-        installed_equipment.begin_wear(current, part);
-        forget_equipment_part(part);
-        for (auto it = pending.begin(); it != pending.end();) {
-            auto pair = it->second.lock();
-            if (!pair || pair->part == part) it = pending.erase(it);
-            else ++it;
-        }
-        log("equipment part=%u generation=%llu path=%s lod0=%zu\n", part, current.generation,
-            current.snapshot.path.data(), current.records.size());
-    }
+    current_character = target;
 }
 const mhwi::equipment::EquippedSlotCatalogue& equipment_catalogue(unsigned part) {
     return part ? attachments[part - 1] : catalogue;
@@ -50,17 +63,38 @@ bool equipment_mesh(uint64_t handle, uint32_t mesh, uint32_t& key_count) {
     refresh_equipment();
     return current_equipment_mesh(handle, mesh, key_count) == MHWI_GROUP_ACCEPTED;
 }
+bool equipment_info(unsigned part, MHWI_EquipmentInfo& info) {
+    const auto& slot = equipment_catalogue(part);
+    if (!slot.snapshot.player) return false;
+    info = {equipment_selection(part), static_cast<uint32_t>(slot.records.size()), {}};
+    const auto path = mhwi::equipment::wear_model_path(slot.snapshot);
+    std::memcpy(info.model_path, path.bytes.data(), path.view().size()+1);
+    return true;
+}
+uint64_t equipment_wear(unsigned part) {
+    return equipment_catalogue(part).generation * MHWI_EQUIPMENT_SLOTS + part;
+}
+}
+int MHWI_GetCharacterSnapshot(MHWI_CharacterSnapshot* out) try {
+    if (!out || !equipment_reader_ready.load()) return 0;
+    std::lock_guard lock(state_mutex);
+    refresh_equipment();
+    if (!current_character.entry.player) return 0;
+    MHWI_CharacterSnapshot result{};
+    result.target_id = character_generation;
+    result.player_address = current_character.entry.player;
+    for (unsigned part = 0; part < MHWI_EQUIPMENT_SLOTS; ++part)
+        if (equipment_info(part, result.equipment[part])) result.wear[part] = equipment_wear(part);
+    *out = result;
+    return 1;
+} catch (...) {
+    return 0;
 }
 int MHWI_EquipmentAt(uint32_t part, MHWI_EquipmentInfo* out) try {
     std::lock_guard lock(state_mutex);
     if (!out || part >= MHWI_EQUIPMENT_SLOTS) return 0;
     refresh_equipment();
-    const auto& slot = equipment_catalogue(part);
-    if (!slot.snapshot.player) return 0;
-    *out = {equipment_selection(part), static_cast<uint32_t>(slot.records.size()), {}};
-    const auto path = mhwi::equipment::wear_model_path(slot.snapshot);
-    std::memcpy(out->model_path, path.bytes.data(), path.view().size()+1);
-    return 1;
+    return equipment_info(part, *out);
 } catch (...) {
     return 0;
 }
@@ -70,7 +104,7 @@ uint64_t MHWI_EquipmentWear(uint64_t handle) try {
     const auto part = static_cast<unsigned>(handle % MHWI_EQUIPMENT_SLOTS);
     const auto& slot = equipment_catalogue(part);
     return slot.snapshot.player && handle == equipment_selection(part) ?
-        slot.generation * MHWI_EQUIPMENT_SLOTS + part : 0;
+        equipment_wear(part) : 0;
 } catch (...) {
     return 0;
 }

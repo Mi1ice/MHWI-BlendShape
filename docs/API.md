@@ -6,6 +6,7 @@
 
 | 导出名 | 输入、结果和调用时机 |
 | --- | --- |
+| `MHWI_GetCharacterSnapshot` | 新增 @23。传入 `MHWI_CharacterSnapshot*`，成功返回 1，复制同一次刷新中的目标身份、五槽信息及穿戴。无目标、未就绪或失败返回 0，输出不变。 |
 | `MHWI_EquipmentAt` | 用槽号取得 `MHWI_EquipmentInfo`。BODY=0、ARMS=1、WAIST=2、HEAD=3、LEGS=4。成功返回 1；模型可能没有可用键。读取 `generation`、`model_path` 和 `mesh_count`。 |
 | `MHWI_EquipmentWear` | 输入当前选择句柄，返回此次穿戴的稳定身份；选择过期返回 0。成功重载后从新句柄查询可识别同一次穿戴。 |
 | `MHWI_EquipmentMesh` | 输入选择句柄和从 0 开始的 LOD 0 序号（MOD3 记录顺序），成功时写出键数。序号可有零键。 |
@@ -16,6 +17,12 @@
 | `MHWI_SetEquipmentKeys` | 一次提交非空 `MHWI_EquipmentWrite` 数组；重复目标的同一键取最后一个值。整组返回 `MHWI_GROUP_ACCEPTED`、`MHWI_GROUP_REJECTED` 或 `MHWI_GROUP_STALE`。可传 `failed_part` 定位要重新枚举的槽，无特定槽时为 `MHWI_EQUIPMENT_SLOTS`。 |
 | `MHWI_ReloadEquipmentPreviewChecked` | 仅请求当前已加载目标。返回 `MHWI_PREVIEW_LOADED` 时，立即重新枚举该槽及键名。返回 `UNREADABLE / INVALID / BASE_MISMATCH / TOO_LARGE`（均带 `MHWI_PREVIEW_RETAINED_` 前缀）表示保留旧预览、权重和有效选择；修复后可重试。`MHWI_PREVIEW_REJECTED` 表示请求未获接受，应检查就绪状态、当前选择及目标。 |
 | `MHWI_EquipmentFileError` | 从错误索引 0 逐项查询启动发现的文件错误，取得状态和 UTF-8 路径；两次调用取所需字节数和完整路径，返回 0 表示到末尾。 |
+
+默认选择原生 MasterPlayer 的首个有效登记匹配，允许成功读取的零值参与匹配。仅普通和画廊选档确认后才改选唯一开启 Draw 的有效角色。原有装备接口也跟随当前目标。未能识别场景仍可匹配 MasterPlayer。目标无效、已确认的预览切换或预览歧义时无目标。
+
+`target_id` 为本进程本次连续选择的非零代号。撤销后重新选中、换角色或登记改变会产生新代号，即使地址或装备相同也要丢弃旧控制状态。`player_address` 仅供同进程保护性读取，快照不延长对象寿命。调用失败应停用旧快照。有效角色可以没有可用装备，缺失槽的 `equipment[i]` 和 `wear[i]` 均置零。用同份快照的选择句柄查询目录和写入，收到过期结果时丢弃本次计算，禁止移到另一目标重试。旧版本缺少本导出时，仍可独立调用原有装备接口。
+
+目标代号变化会使旧穿戴及选择句柄失效。新穿戴从零权重开始。同一角色在线转离线时登记可能发生变化，客户端不得向新穿戴写回旧原值。
 
 换装或成功重载使旧选择句柄失效。即使同名键保权，键顺序也可能改变。每次成功重载后重新调用 `MHWI_EquipmentAt`，按当前模型、LOD 0 序号及 UTF-8 键名重新定位；不要递增句柄、缓存旧键序号或用穿戴身份代替选择句柄。
 

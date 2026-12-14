@@ -10,7 +10,12 @@ template<class T> void put(Address address, const T& value) {
     const auto* data = reinterpret_cast<const unsigned char*>(&value);
     memory[address] = {data, data + sizeof(T)};
 }
+Address change_on_read{}, change_address{};
 template<class T> bool read_value(Address address, T& value) {
+    if (change_on_read && address == change_on_read) {
+        change_on_read = 0;
+        put(change_address, 0u);
+    }
     const auto it = memory.find(address);
     if (it == memory.end() || it->second.size() != sizeof(T)) return false;
     std::memcpy(&value, it->second.data(), sizeof(T));
@@ -43,6 +48,10 @@ void init_player() {
     put(base + 0x500eca0, fixture_manager);
     put(fixture_manager, base + 0x33fe5b0);
     put(fixture_manager + 0xae40, Address{0x900000});
+    for (unsigned i = 1; i < 24; ++i)
+        put(fixture_manager + 0x48 + i * 0x740, mhwi::equipment::Entry{0, -1, -1, 0});
+    put(player + 0x12600, Address{0x900000});
+    put(player + 0x14, 2u);
     put(fixture_manager + 0x48, mhwi::equipment::Entry{0x900000, 1, -1, player});
     put(player, base + 0x34a6d18);
     put(player + 0xc, static_cast<unsigned char>(2));

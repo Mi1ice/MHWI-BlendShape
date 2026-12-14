@@ -7,6 +7,10 @@
 #include <type_traits>
 #include <windows.h>
 
+static_assert(std::is_same_v<decltype(&MHWI_GetCharacterSnapshot), int (*)(MHWI_CharacterSnapshot*)>);
+static_assert(sizeof(MHWI_CharacterSnapshot) == 616 && offsetof(MHWI_CharacterSnapshot, target_id) == 0 &&
+              offsetof(MHWI_CharacterSnapshot, player_address) == 8 && offsetof(MHWI_CharacterSnapshot, equipment) == 16 &&
+              offsetof(MHWI_CharacterSnapshot, wear) == 576);
 static_assert(std::is_same_v<decltype(&MHWI_EquipmentAt), int (*)(uint32_t, MHWI_EquipmentInfo*)>);
 static_assert(std::is_same_v<decltype(&MHWI_EquipmentFileError), uint32_t (*)(uint32_t, uint32_t*, char*, uint32_t)>);
 static_assert(std::is_same_v<decltype(&MHWI_EquipmentKeyName), uint32_t (*)(uint64_t, uint32_t, uint32_t, char*, uint32_t)>);
@@ -40,7 +44,7 @@ int wmain(int argc, wchar_t** argv) {
         {5, "MHWI_EquipmentAt"}, {6, "MHWI_EquipmentFileError"}, {7, "MHWI_EquipmentKeyName"},
         {8, "MHWI_EquipmentMesh"}, {9, "MHWI_EquipmentMeshStatus"}, {10, "MHWI_EquipmentWear"},
         {12, "MHWI_GetEquipmentKeyWeight"}, {15, "MHWI_ReloadEquipmentPreviewChecked"},
-        {18, "MHWI_SetEquipmentKey"}, {19, "MHWI_SetEquipmentKeys"}
+        {18, "MHWI_SetEquipmentKey"}, {19, "MHWI_SetEquipmentKeys"}, {23, "MHWI_GetCharacterSnapshot"}
     };
     constexpr Export retired[] = {
         {1, "MHWI_ChestKeyName"}, {2, "MHWI_ChestMesh"}, {3, "MHWI_ChestWear"}, {4, "MHWI_CurrentChest"},
