@@ -498,6 +498,8 @@ Runtime 维护所有客户端共享的请求权重。执行适配层按键记录
 
 ### 项目内部研究
 
+- [Cutscene-006 过场兼容性结项](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/Cutscene-06.md) · [画廊实机范围与例外](../../facial_expression/README.md#画廊过场验证范围)。验证第 11 节的会话内绑定与重新接管，任务过场未验收。此记录不改变驱动资格或输入失效规则。
+
 - [原生数据层与旧实现清理](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/NativeDataLayer.md)。
 - [GFL-EXP-001 至 004 的实施与验收](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/GeometricFeatureLayer.md) · [标准变换证据](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-01-results.md) · [全动作验证与最终选点](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/GeometricFeatureLayer-04.md)。
 - [SSL-EXP-001 至 004 的三路语义验收](../../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/SemanticSignalLayer.md) · [动作、归档与故障回归](../../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/SemanticSignalLayer-04.md)。

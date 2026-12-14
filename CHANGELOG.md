@@ -3,6 +3,7 @@
 ## Unreleased
 
 - [自动表情](panel/README.md#自动表情)勾选目标键即授权驱动。换回匹配模型后，收到有效新姿态即可自动接管，恢复权重按穿戴实例隔离。`Session::Update` 移除资格回调，第三个参数现在是可选的 `Timing*`。装备 API 不变。
+- [画廊实机验证](facial_expression/README.md#画廊过场验证范围)确认同一会话进入受测画廊影片及重新读档后均可自动接管。部分切镜期间驱动中断，任务内过场尚未验证。
 - 表情模块按需计算左右眼闭合 `blink.L/R`、下颌开合 `jawOpen` 和中央分唇 `lipOpen`，四路各自返回强度与有效状态。女性基础脸的离线动画和实机归档回放已通过验收。[验证范围与限制](facial_expression/README.md#验证范围与复现)
 - 新增显式形态键映射。一个信号可驱动多个目标，完整张嘴键取同帧下颌与分唇强度的较小值。[映射规则](facial_expression/README.md#表情映射层) · [技术规范 v0.3.8](docs/standards/FacialExpression.md#v038--2026-12-12)
 - 新增[执行适配层](facial_expression/README.md#执行适配层)，可跨部位和子网格批量调权，按穿戴身份逐键保存和恢复原请求值。独立宿主已通过离线验收。[技术规范 v0.3.9](docs/standards/FacialExpression.md#v039--2026-12-12)

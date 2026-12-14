@@ -37,8 +37,9 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
-| P1 | Open | **过场动画绑定** | --- |
-| P1 | Closed | **按绑定匹配当前穿戴。** 匹配后可自动重新接管，原值按穿戴隔离。[CS-EXP-003](../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-003.md) | 已通过离线回归，画廊实机验证另行跟踪。 |
+| P1 | Closed | **过场动画绑定。** 同一会话经标题进入受测画廊并重新读档后均能自动接管。[Cutscene-006 结项](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/Cutscene-06.md) | 仅限[两部受测影片和当前装备](facial_expression/README.md#画廊过场验证范围)，未承诺全片连续驱动。 |
+| P1 | Closed | **按绑定匹配当前穿戴。** 匹配后可自动重新接管，原值按穿戴隔离。[CS-EXP-003](../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-003.md) | 离线回归及[画廊与读档恢复实测](../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/Cutscene-02.md)通过。 |
+| P3 | Deferred | **过场非阻塞保留事项。** `Incomplete`、`AppearanceChanged` 及任务过场兼容性。[Cutscene-005](../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-005.md) 缺合适存档，暂缓且未验收。 | 等待实际使用反馈。清晰面部出现表情中断、切回正脸未恢复或具体任务出现异常时再评估。 |
 | P3 | Deferred | **目标网格有效蒙皮分类。** 研究保留实际解码条件、骨骼映射、职责和父链判定。同网格的骨骼表情与自动形态键表情须互斥。 [调查](../MHWI-BlendShapeResearch/docs/report/FacialExpression/FE-002.md) | 出现原生局部面部骨骼影响的装备目标及实际使用需求时，复核支持边界。 |
 | P3 | Deferred | **直接网格面捕。** 直接测量人物面部网格的顶点变化来求解表情。可以说是一种游戏内的三维面捕，并重定向至表情形态键。更激进的做法是读取面部网格最终顶点与mod网格做全脸几何匹配，自动求解应该使用哪些形态键。 | 设想。 |
 | P3 | Deferred | **多目标批量绘制等待。** | 优先关注实际使用表现。 |

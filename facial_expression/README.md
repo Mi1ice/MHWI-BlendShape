@@ -141,6 +141,14 @@ foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping', 'execution') {
 - [视觉复测](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/MergeAndTest-05.md#mt-exp-003--修复后视觉复测)中，用户在小屋休息、「摇头」和桑拿动作中均未见抖动。三次观察无同步逐帧采样。
 - 已安装采集 Hook 后，关闭自动表情、单目标和三目标各测 30 秒，平均 Present 间隔分别为 4.8428、4.8391、4.8425 ms。另在单左眼场景补测回调、映射和批写分配，结果含探针影响。[非阻塞观察项](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md#十非阻塞观察项)
 
+### 画廊过场验证范围
+
+2026-12-14，Steam Build 15539686，正式仓 `5654226`。在本地女性基础脸支持范围内，头部 `f_helm004_0000` 的 LOD 0 子网格 0–3 各绑定 `BlinkLeft → blink_L`、`BlinkRight → blink_R`、`LipOpen → vrc.v_aa`，峰值均为 1。
+
+- [画廊与读档恢复](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/Cutscene-02.md)通过。同一会话返回标题后保留 12 项绑定。进入画廊和重新读档后，匹配目标取得有效新姿态即可自动重新接管，无需重新选键。
+- [同步画面核对](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/Cutscene-04.md)覆盖《横冲直撞的家伙们》和《挤身于三强之间》。13 段 `Incomplete` 后，前 12 次主角入镜前已接管全部目标。最后一次短暂接管后出现 `AppearanceChanged`，主角以背影返回时未恢复，直至淡出未再见正脸。可辨认表情的画面中未发现可归因于中断的停顿、跳变、错误复位或间歇失效。
+- [本轮已结项](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/Cutscene-06.md)。上述两类诊断与任务过场兼容性均为非阻塞保留事项，等待实际使用反馈。任务内直接触发的过场缺合适存档，暂缓且未验收。结论不覆盖其他影片、装备或全片逐帧连续性。
+
 ### 表情映射与四路信号
 
 产品提交 `44ec6ee` 已通过离线验收。对 58,378 份原动作、1,782 份事件动画和 61,909 份实机归档姿态逐一核对 16 种请求，原三路状态及有效值与扩展前逐项相同。八键纯映射耗时中位数为 20 ns，从标准姿态按绑定请求到八键输出为 1.834 µs。两项均为离线批量计时，未包含采集、装备解析、写入和绘制。
