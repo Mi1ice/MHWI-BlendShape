@@ -2,7 +2,10 @@
 
 ## Unreleased
 
-- [自动表情](panel/README.md#自动表情)勾选目标键即授权驱动。换回匹配模型后，收到有效新姿态即可自动接管，恢复权重按穿戴实例隔离。`Session::Update` 移除资格回调，第三个参数现在是可选的 `Timing*`。装备 API 不变。
+- Runtime 与自动表情共用当前角色。普通和画廊选档支持驱动唯一开启 Draw 的预览角色。修正合法零值被提前拒绝的问题，同次在线转离线后可自动重新接管，手动权重可能归零。[实测范围与保留项](facial_expression/README.md#共用角色选择验收)
+- 新增 [`MHWI_GetCharacterSnapshot`](docs/API.md)（@23），一次取得角色代号、地址和五槽装备。既有装备导出保持兼容。使用自动表情时请同时更新 Runtime 与 Panel。独立宿主需改用快照查询并显式提供采集目标。
+
+- [自动表情](panel/README.md#自动表情)勾选目标键即授权驱动。换回匹配模型后，收到有效新姿态即可自动接管，恢复权重按穿戴实例隔离。`Session::Update` 移除资格回调，第三个参数现在是可选的 `Timing*`。
 - [画廊实机验证](facial_expression/README.md#画廊过场验证范围)确认同一会话进入受测画廊影片及重新读档后均可自动接管。部分切镜期间驱动中断，任务内过场尚未验证。
 - 表情模块按需计算左右眼闭合 `blink.L/R`、下颌开合 `jawOpen` 和中央分唇 `lipOpen`，四路各自返回强度与有效状态。女性基础脸的离线动画和实机归档回放已通过验收。[验证范围与限制](facial_expression/README.md#验证范围与复现)
 - 新增显式形态键映射。一个信号可驱动多个目标，完整张嘴键取同帧下颌与分唇强度的较小值。[映射规则](facial_expression/README.md#表情映射层) · [技术规范 v0.3.8](docs/standards/FacialExpression.md#v038--2026-12-12)

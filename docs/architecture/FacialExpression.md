@@ -8,7 +8,7 @@
 
 ```mermaid
 flowchart LR
-    P["本地玩家真实脸、辅助脸、外观"] --> N["原生数据层（Native Pose Provider）"]
+    P["当前目标真实脸、辅助脸、外观"] --> N["原生数据层（Native Pose Provider）"]
     N -->|标准骨骼姿态| F["几何特征层（Feature Extractor）"]
     F -->|逐项有效的几何量| S["语义信号层（Semantic Signal Engine）"]
     U["可选上游记录（独立验身）"] -.-> S
@@ -23,7 +23,7 @@ flowchart LR
 
 | 层级 | 输入 | 输出 |
 |---|---|---|
-| 原生数据层（Native Pose Provider） | Build、当前本地玩家、真实与辅助模型、映射、外观、读取前后身份 | 标准骨骼姿态、有效范围与帧元数据 |
+| 原生数据层（Native Pose Provider） | Build、目标代号与角色地址、真实与辅助模型、映射、外观、读取前后身份 | 标准骨骼姿态、有效范围与帧元数据 |
 | 几何特征层（Feature Extractor） | 当前标准姿态、测量请求与固定参考数据 | 左右睑隙、齿间距、下颌开向角、中央唇隙及逐项状态 |
 | 语义信号层（Semantic Signal Engine） | 信号请求、同一标准姿态的几何测量及逐项状态 | `RequiredGeometry` 给出测量请求，`Evaluate` 返回 `jawOpen`、`lipOpen`、`blink.L`、`blink.R` 各自的状态与强度 |
 | 表情映射层（Expression Profile） | 显式绑定与同一次求值的语义信号 | `RequiredSignals` 合并请求，`Evaluate` 逐键返回状态与有效权重 |
@@ -33,7 +33,9 @@ flowchart LR
 
 ### 原生数据与输入准入
 
-Panel 与独立研究探针使用同一采集实现，在原生面部更新的 CPU 矩阵入口采集局部姿态，用同次更新的外观端点、已配对过渡缓存和混合系数求得标准动态姿态。输出保留骨骼身份、父子关系、局部平移／旋转／比例、来源和时序、逐分量有效位及父链覆盖。 [采集实现](../../facial_expression/native/FacePoseCapture.hpp) · [标准化实现](../../facial_expression/native/FaceAppearance.hpp)
+工作线程从 Runtime 角色快照取得目标代号和角色地址，将值副本交给原生采集。采集回调不调用 Runtime。目标变化后旧帧及过渡缓存不得跨代发布或消费。旧版独立探针需要适配目标输入。
+
+Panel 在原生面部更新的 CPU 矩阵入口采集局部姿态，用同次更新的外观端点、已配对过渡缓存和混合系数求得标准动态姿态。输出保留骨骼身份、父子关系、局部平移／旋转／比例、来源和时序、逐分量有效位及父链覆盖。 [采集实现](../../facial_expression/native/FacePoseCapture.hpp) · [标准化实现](../../facial_expression/native/FaceAppearance.hpp)
 
 [执行会话](../../facial_expression/execution/Session.hpp)通过 `FacePoseCapture::Latest` 的返回值判断能否使用同次更新的 `standard`。只有 `Ready` 或 `Partial` 且序号更新时才可能求值。来源或外观变化时，先停止旧驱动并处理恢复。几何层只接收标准姿态和请求。
 
@@ -57,7 +59,7 @@ Panel 与独立研究探针使用同一采集实现，在原生面部更新的 C
 
 ### 执行适配
 
-用户在 Panel 勾选目标键即授权该绑定。[Session](../../facial_expression/execution/Session.hpp) 根据装备部位查询当前穿戴和选择句柄，按模型路径、子网格序号及唯一键名解析目标。下拉框的目录只用于选键，关闭下拉框后会话仍独立跟踪换装。启用后，匹配且无需等待恢复的绑定共同决定信号和测量请求。多个目标共享同一次姿态求值。普通写入失败后等待下一份有效新姿态。`NoUpdate` 不重放普通请求，仍可提交恢复项。
+用户在 Panel 勾选目标键即授权该绑定。[Session](../../facial_expression/execution/Session.hpp) 从同份快照按部位取得穿戴和选择句柄，按模型路径、子网格序号及唯一键名解析目标。下拉框的目录只用于选键，关闭下拉框后会话仍独立跟踪换装。启用后，匹配且无需等待恢复的绑定共同决定信号和测量请求。多个目标共享同一次姿态求值。普通写入失败后等待下一份有效新姿态。`NoUpdate` 不重放普通请求，仍可提交恢复项。
 
 会话按键保存接管前的请求值。首次写入获接受后接管，恢复写入获接受后释放。同一穿戴重载时按键名保留原值，确认换装或删键时作废旧记录。绑定在会话中保留，换回匹配的模型后可在有效新姿态到来时自动接管，重新读取该穿戴的原值。多网格绘制仍可能等待整组就绪。
 

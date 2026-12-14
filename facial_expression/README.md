@@ -9,9 +9,9 @@
 | `native/FacePoseCapture.hpp` | 捕获同一次真实玩家面部更新中的局部姿态、外观与动画过渡数据，校验来源和样本时效。 |
 | `native/FacePose.hpp` | 核验真脸身份、骨骼映射和层级，解码局部平移、旋转、比例及有效分量。 |
 | `native/FaceAppearance.hpp` | 通过原生端点和已配对的过渡缓存还原统一参考外观下的动态姿态，输出分量有效位及父链覆盖。 |
-| `native/Memory.hpp`、`native/Player.hpp`、`native/SupportedImage.hpp` | 提供受保护的内存读取、玩家选择及游戏映像校验。 |
+| `native/Memory.hpp`、`native/Player.hpp`、`native/SupportedImage.hpp` | 提供受保护的内存读取、目标身份值及游戏映像校验。 |
 
-实机输入以 `FacePoseCapture::Latest` 的返回值为准。仅当返回 `Ready` 或 `Partial` 且来源模型符合参考数据时，才将同次更新的 `update.standard` 交给几何层。调用方保留帧元数据。过期、重复序号和身份变化由输入端处理。
+会话将快照中的目标代号和角色地址交给 `FacePoseCapture::SetTarget`。独立使用时同样需要显式提供目标，停用时清空。实机输入以 `FacePoseCapture::Latest` 的返回值为准。仅当返回 `Ready` 或 `Partial` 且来源模型符合参考数据时，才将同次更新的 `update.standard` 交给几何层。调用方保留帧元数据。过期、重复序号和身份变化由输入端处理。
 
 ## 几何特征层
 
@@ -89,7 +89,7 @@ for (const auto& binding : profile.Bindings()) {
 
 ## 执行适配层
 
-[execution::Session](execution/Session.hpp) 由单个普通工作线程持有。宿主从同一 Runtime 解析 `EquipmentApi` 的七项装备导出，准备一个已安装的 `FacePoseCapture` 和复用的 `PoseUpdate`。在同一线程处理配置编辑和手动写入，按需调用下列入口。
+[execution::Session](execution/Session.hpp) 由单个普通工作线程持有。宿主从同一 Runtime 解析 `EquipmentApi` 的七项导出（含 `MHWI_GetCharacterSnapshot`），准备一个已安装的 `FacePoseCapture` 和复用的 `PoseUpdate`。在同一线程处理配置编辑和手动写入，按需调用下列入口。
 
 ```cpp
 facial_expression::execution::Session session(api);
@@ -140,6 +140,14 @@ foreach ($name in 'jaw_open', 'blink', 'lip_open', 'mapping', 'execution') {
 - [同穿戴补测](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/MergeAndTest-13.md)中，姿态自然过期和模拟一次来源失效均使 `blink_L` 恢复至接管前的 0.35 并解锁，新有效姿态到达后重新接管。未观察到游戏自然返回 `SourceLost`。
 - [视觉复测](../../MHWI-BlendShapeResearch/docs/report/FacialExpressionRe/MergeAndTest-05.md#mt-exp-003--修复后视觉复测)中，用户在小屋休息、「摇头」和桑拿动作中均未见抖动。三次观察无同步逐帧采样。
 - 已安装采集 Hook 后，关闭自动表情、单目标和三目标各测 30 秒，平均 Present 间隔分别为 4.8428、4.8391、4.8425 ms。另在单左眼场景补测回调、映射和批写分配，结果含探针影响。[非阻塞观察项](../../MHWI-BlendShapeResearch/docs/task/FacialExpressionRe/Merge&Test.md#十非阻塞观察项)
+
+### 共用角色选择验收
+
+2026-12-14，Steam Build 15539686，CIR 有条件验收通过。以下为配套 Runtime 与 Panel 的实机范围。
+
+- 普通及画廊选档各完成 A → B → A，操作者确认可手动形变，未见效果串用。画廊选档自动表情跟随 A，两部[受测影片](#画廊过场验证范围)中主角入镜和返回选档均正常。
+- 基地在线转离线后装备目录、手动调节和自动表情可用，原有绑定无需重新勾选。手动设为 1 的键归零。目标代号变化后，旧穿戴的原值和待恢复记录不能用于新穿戴。
+- 启动即离线、多人同屏、展示架、任务场景和独立 Runtime 实机运行未覆盖。换装、重载、停用恢复在本轮仅做离线回归。未逐帧核对所有绘制归属或内部耗时。以上保留项不阻塞结案。
 
 ### 画廊过场验证范围
 

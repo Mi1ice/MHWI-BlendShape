@@ -13,11 +13,11 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 - `In Progress`：已开始处理。
 - `Closed`：已有结论并结案，留存结案记录后可移出本表。
 
-文中的研究证据为本地研究记录。相对路径 `../MHWI-BlendShapeResearch/` 指向与正式仓并排检出的研究仓，单独浏览本仓时可直接阅读表内的结论和触发条件。
+文中的研究证据为本地研究记录。相对路径 `../MHWI-BlendShapeResearch/` 和 `../CharacterInstanceResearch/` 指向与正式仓并排检出的研究仓，单独浏览本仓时可直接阅读表内的结论和触发条件。
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
-| P1 | Open | **主角身份** 离线时脱绑定，怀疑是在线/离线身份不同。 | --- |
+| P1 | Closed | **CIR · 共用角色选择。** 2026-12-14 有条件验收通过。选档预览与自动表情共用 Runtime 目标。同次在线转离线后无需重新绑定，手动权重可归零。[验收范围](facial_expression/README.md#共用角色选择验收) · [本地报告](../CharacterInstanceResearch/docs/report/CIR-009-results.md) | 初始离线、多人同屏和其余未验项保留，不阻塞结案。 |
 | P1 | Open | **TR-02 · 多目标跨批绘制一致性。** 离线用例中，同组权重写入成功后，胸甲已形变，腕甲仍可能回退到基础几何。[GPU 反例](../MHWI-BlendShapeResearch/docs/report/old%20archive/TR-02-validation.md) · [范围决定](../MHWI-BlendShapeResearch/docs/task/old%20archive/TR-02.md) | 正常游戏中可重复看到部位不同步，且明显影响作品使用时，重新评估。 |
 | P2 | Open | **TR-08 · 实际作品性能与容量。** 已验收的性能基线来自 V3。多套 V4 作品共用驻留预算。[V3 测量](../MHWI-BlendShapeResearch/docs/report/old%20archive/TR-08-kaguya.md) · [容量验收](../MHWI-BlendShapeResearch/docs/report/old%20archive/TR-03-05-closure.md) | 具体 V4 作品出现可复现的卡顿、持续内存增长或超预算拒绝时，按作品规模实测。 |
 | P2 | Deferred | **按需加载 + 有限容量缓存。** 运行时全量预加载形态键数据，未穿戴装备的数据也长期占用内存及驻留预算。后续拟按实际使用需求加载，并用有限容量的缓存复用已加载数据。预期可降低内存占用和启动加载成本，减少频繁换装时的重复加载，改善同时安装大量形态键 MOD 时的使用体验。 | 后续版本择机实施。届时明确加载时机、缓存容量、淘汰策略、换装行为、热重载及资源生命周期管理。 |
