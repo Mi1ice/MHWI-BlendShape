@@ -136,6 +136,18 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     expect_named(writer,1,"lift",.6f,"accepted");
     std::cout << "independent reader: arm 0/lift=.25, 1/lift=.6, 1/stretch=.375, 1/corner=.8; mesh 2 empty\n";
 
+    const DrawTarget a{MHWI_ARMS,1}, b{MHWI_ARMS,0};
+    sample_equipment_weights({a,b,{MHWI_BODY,0}});
+    const auto revision = frame_records().at(a).revision;
+    const auto wear_id = frame_records().at(a).wear;
+    const auto lift = named(writer,1,"lift");
+    const auto other_lift = named(writer,0,"lift");
+    assert(frame_records().at(a).weights.at(lift)==.6f && frame_records().at(b).weights.at(other_lift)==.25f);
+    const MHWI_EquipmentWrite waiting[]{{writer,1,lift,.6f}, {writer,0,other_lift,.5f}};
+    assert(MHWI_SetEquipmentKeys(waiting,2,nullptr)==MHWI_GROUP_ACCEPTED);
+    expect_weight(MHWI_ARMS,0,"lift",.5f);
+    assert(frame_records().at(b).weights.at(other_lift)==.25f);
+
     const auto file = directory / "m_arm001_0000.mhwishape";
     const auto copy = installed_equipment.native / arms;
     fs::create_directories(copy.parent_path());
@@ -167,6 +179,22 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     expect_weight(MHWI_ARMS,1,added,0);
     expect_weight(MHWI_ARMS,1,"lift",.6f);
     expect_weight(MHWI_ARMS,1,"corner",.8f);
+    expect_weight(MHWI_ARMS,0,"lift",.5f);
+    assert(!frame_records().count(a) && frame_records().at(b).weights.at(other_lift)==.25f);
+    assert(requested_groups.at(a)==TargetSet({a,b}) && requested_groups.at(b)==requested_groups.at(a));
+    sample_equipment_weights({a});
+    const auto& held = frame_records().at(a);
+    assert(held.wear==wear_id && held.revision==revision+1 && held.requested && held.weights==std::vector<float>(3));
+    assert(frame_records().at(b).requested && frame_records().at(b).weights.at(other_lift)==.25f);
+    assert(!equipment_weights.is_current(fixture_frame,a,wear_id,revision));
+    assert(!equipment_weights.is_current(fixture_frame,a,wear_id+1,revision+1));
+    assert(!equipment_weights.is_current(fixture_frame-1,a,wear_id,revision+1));
+    sample_equipment_weights({a,b});
+    assert(requested_groups.empty() && frame_records().at(a).weights.at(2)==.6f &&
+           frame_records().at(b).weights.at(other_lift)==.5f);
+    std::cout << "PASS reordered group wear=" << wear_id << " revision=" << revision << "->" << revision+1
+              << " frames=" << fixture_frame-1 << "," << fixture_frame << " held=0,.25 ready=.6,.5 requested=1,1\n";
+    assert(MHWI_SetEquipmentKey(writer,0,other_lift,.25f));
     expect_weight(MHWI_ARMS,0,"lift",.25f);
     expect_named(stale,1,"lift",1,"stale");
     expect_named(writer,1,"lift",.65f,"accepted");

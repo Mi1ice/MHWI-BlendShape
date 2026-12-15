@@ -86,7 +86,7 @@ void wear_requests(const std::string& text, Geometry geometry) {
         assert(catalogue.generation==prior+1 && !catalogue.records.capacity() && !requests.capacity());
         assert(snapshot.target_id==person && snapshot.equipment[MHWI_ARMS].generation==arm);
         assert(requested_groups.size()==1 && requested_groups.at(c)==TargetSet{c});
-        assert(frame_records.size()==1 && frame_records.count(c) && pending.size()==1 && pending.count(1));
+        assert(frame_records().size()==1 && frame_records().count(c) && pending.size()==1 && pending.count(1));
         assert(refresh()!=handle && !MHWI_EquipmentWear(handle) && weight(arm)==.75f);
         check_zero();
     }
@@ -128,8 +128,19 @@ void wear_requests(const std::string& text, Geometry geometry) {
     assert(MHWI_EquipmentWear(handle)==wear && requests[0].requested && !weight(handle));
     assert(MHWI_GetEquipmentKeyWeight(handle,0,2,&value) && value==.875f);
     assert(MHWI_GetEquipmentKeyWeight(handle,1,0,&value) && value==.25f);
-    assert(!frame_records.count(a) && frame_records.count(b) && pending.count(0));
+    assert(!frame_records().count(a) && frame_records().count(b) && pending.count(0));
     assert(requested_groups.at(a)==TargetSet({a,b}) && requested_groups.at(b)==requested_groups.at(a));
+
+    const auto saved_groups = requested_groups;
+    const MHWI_EquipmentWrite rejected[]{{handle,0,2,.125f},{arm,0,0,0}};
+    unsigned failed{};
+    fail_stage="group preparation"; skip_hits=0; persistent=false;
+    assert(MHWI_SetEquipmentKeys(rejected,2,&failed)==MHWI_GROUP_REJECTED && failed==MHWI_EQUIPMENT_SLOTS);
+    fail_stage=nullptr;
+    assert(requested_groups==saved_groups && weight(arm)==.75f);
+    assert(MHWI_GetEquipmentKeyWeight(handle,0,2,&value) && value==.875f);
+    assert(requests[0].requested && !frame_records().count(a) && frame_records().count(b));
+    std::cout << "PASS group preparation OOM result=0 failed=" << failed << " requests=.875,.75 groups unchanged\n";
 
     // Make the retired payload alone larger than the room left after workspace.
     std::string large=prefix+"12\n";
@@ -146,7 +157,7 @@ void wear_requests(const std::string& text, Geometry geometry) {
     const auto* data=requests[0].values.data();
     auto retained = [&] {
         assert(refresh()==handle && preview.revision==revision && requests[0].values.data()==data);
-        assert(weight(handle)==.625f && requests[0].requested && frame_records.count(a));
+        assert(weight(handle)==.625f && requests[0].requested && frame_records().count(a));
         assert(budget::ledger.resident==resident && !budget::ledger.temporary);
     };
     budget::limits.temporary=700*1024;
@@ -198,10 +209,10 @@ void wear_requests(const std::string& text, Geometry geometry) {
     // From the final lock acquisition through sample removal and retirement,
     // a fully prepared replacement must not need a single allocation.
     handle=refresh();
-    assert(frame_records.count(a));
+    assert(frame_records().count(a));
     deny_publication=true;
     assert(MHWI_ReloadEquipmentPreviewChecked(handle,0)==MHWI_PREVIEW_LOADED);
-    assert(deny_allocations && !frame_records.count(a));
+    assert(deny_allocations && !frame_records().count(a));
     deny_allocations=false;
     deny_publication=false;
     assert(preview.revision==revision+1 && !budget::ledger.temporary);

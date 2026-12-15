@@ -282,6 +282,16 @@ Result record(Commands& commands,const Target& t,mhwi::EquipmentDrawPass pass,st
     }
     return result;
 }
+Preview& fixture_resource(DrawTarget target) {
+    auto* preview = installed_equipment.find(equipment_catalogue(target.first), target.second, target.first);
+    assert(preview);
+    return *preview;
+}
+const FrameRecords& frame_records() {
+    const auto* samples = equipment_weights.samples(frame);
+    assert(samples);
+    return *samples;
+}
 void next_frame() { ++frame; sample_verified_draws(); }
 void write(const std::vector<Target>& targets,const std::vector<std::vector<float>>& values) {
     std::vector<MHWI_EquipmentWrite> writes;
@@ -435,9 +445,9 @@ int main(int argc,char** argv) {
         const auto begin=size_t(g.first_index)*2;
         std::swap_ranges(reordered.begin()+begin,reordered.begin()+begin+2,reordered.begin()+begin+2);
         arm.ib.upload(reordered.data(),reordered.size());
-        const auto id=frame_records.at(targets[0].id).preview->record_draw;
+        const auto id=fixture_resource(targets[0].id).record_draw;
         assert(!arm.ib.proof->record_indices.count(id));
-        assert(arm.ib.proof->record_indices.count(frame_records.at(targets[1].id).preview->record_draw));
+        assert(arm.ib.proof->record_indices.count(fixture_resource(targets[1].id).record_draw));
         {
             Commands commands;
             auto native=record(commands,targets[0],mhwi::EquipmentDrawPass::forward,zero[0]);
@@ -460,7 +470,7 @@ int main(int argc,char** argv) {
         modified[g.vertex_data_offset_bytes]^=1;
         auto binding=lists[commands.list.Get()].candidates.back().mesh[0];
         arm.vb.upload(modified.data(),modified.size());
-        assert(!binding.current() && arm.vb.proof->record_vertices.count(frame_records.at(targets[0].id).preview->record_draw)==0);
+        assert(!binding.current() && arm.vb.proof->record_vertices.count(fixture_resource(targets[0].id).record_draw)==0);
         arm.vb.upload(arm.raw.data()+arm.vb_offset,modified.size());
         assert(!binding.current());
         commands.execute();
@@ -510,8 +520,8 @@ int main(int argc,char** argv) {
         stale.check();
         body.check();
         next_frame();
-        assert(!frame_records.at(targets[0].id).requested && frame_records.at(targets[0].id).weights==zero[0]);
-        assert(frame_records.at(targets[4].id).weights==fixed[4]);
+        assert(!frame_records().at(targets[0].id).requested && frame_records().at(targets[0].id).weights==zero[0]);
+        assert(frame_records().at(targets[4].id).weights==fixed[4]);
     }
     std::cout<<"PASS unknown layout native draw, resource destruction/rebuild, stale recorded wear and unchanged body\n";
 }

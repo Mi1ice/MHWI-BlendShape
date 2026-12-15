@@ -24,6 +24,6 @@ Panel 的手动预览经装备客户端调用 Runtime 的 C API，其他 MOD 也
 
 ## 权重与绘制
 
-请求权重是所有客户端共用的值。Runtime 在帧边界采样。多网格组等待绘制前提时，保留同穿戴同版本的上一帧样本，无可用样本时使用零值。请求接受、权重读回和某一帧实际采用该值各有独立的验证点。 [批量采样](../../runtime/src/equipped_meshes.inc) · [绘制录制与提交](../../runtime/src/equipment_runtime.cpp)
+请求权重是所有客户端共用的值。Runtime 在帧边界采样。多网格组等待绘制前提时，保留同穿戴同版本的上一帧样本，无可用样本时使用零值。请求接受、权重读回和某一帧实际采用该值各有独立的验证点。 [批量采样](../../runtime/src/equipment_weights.inc) · [绘制录制与提交](../../runtime/src/equipment_runtime.cpp)
 
 涉及语义、映射或目标驱动模式的变更遵循[表情技术规范](../standards/FacialExpression.md)。当前可用范围与操作见[表情模块说明](../../facial_expression/README.md)和[面板说明](../../panel/README.md)。

@@ -73,6 +73,105 @@ void run_lists(Commands& cmd,bool close=true) {
     assert(tracked_forwards==1);
     assert(SUCCEEDED(fence->SetEventOnCompletion(fence_value,nullptr)));
 }
+// Use two independent buffers. Only the arm (A) reloads. The body (B) can retain its sample.
+void frame_sampling(const std::vector<Target>& targets) {
+    // Run the production Present callback, substituting only the final display call.
+    ComPtr<IDXGIFactory2> factory;
+    ComPtr<IDXGISwapChain1> chain;
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Width = desc.Height = 16;
+    desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    assert(CreateDXGIFactory1(IID_PPV_ARGS(&factory))==S_OK);
+    assert(factory->CreateSwapChainForComposition(queue.Get(),&desc,nullptr,&chain)==S_OK);
+    observed_chain = chain.Get();
+    Present::originals[Present::table(observed_chain)] = [](IDXGISwapChain*,UINT,UINT) -> HRESULT { return S_FALSE; };
+    std::cout << std::unitbuf;
+    const auto a = targets[1].id, b = targets[0].id;
+    const auto& groups = equipment_weights.groups();
+    const auto old = std::vector<std::vector<float>>{weights(targets[0],.25f), weights(targets[1],.5f)};
+    const auto latest = std::vector<std::vector<float>>{weights(targets[0],.625f), weights(targets[1],.875f)};
+    auto check_requests = [&] {
+        float value{};
+        for (size_t i=0; i<targets.size(); ++i) {
+            const auto [part,mesh] = targets[i].id;
+            assert(MHWI_GetEquipmentKeyWeight(equipment_selection(part),mesh,0,&value) && value==latest[i][0]);
+        }
+    };
+    auto check_frame = [&](float x, float y) {
+        const auto& left = frame_records().at(a);
+        const auto& right = frame_records().at(b);
+        assert(left.requested && right.requested && left.weights[0]==x && right.weights[0]==y);
+        check_requests();
+    };
+    for (std::string_view mode : {"both","missing B","new VB","new IB","ambiguous A"}) {
+        for (size_t i=0; i<targets.size(); ++i) write({targets[i]},{old[i]});
+        assert(present(observed_chain,0,0)==S_FALSE);
+        const auto selection = equipment_selection(a.first);
+        const auto wear = MHWI_EquipmentWear(selection);
+        const auto revision = frame_records().at(a).revision;
+        write(targets,latest);
+        batch(targets,old,mode=="missing B" ? 1 : 0,2);
+        if (mode=="ambiguous A") batch(targets,old,1,2);
+        assert(observed_targets.count(a) && observed_targets.count(b)==size_t(mode!="missing B"));
+        assert(ambiguous_targets.count(a)==size_t(mode=="ambiguous A"));
+        assert(MHWI_ReloadEquipmentPreviewChecked(selection,a.second)==MHWI_PREVIEW_LOADED);
+        assert(!MHWI_EquipmentWear(selection) && MHWI_EquipmentWear(equipment_selection(a.first))==wear);
+        assert(groups.at(a)==TargetSet({a,b}) && groups.at(b)==groups.at(a));
+        assert(!frame_records().count(a) && frame_records().at(b).weights==old[0] && observed_targets.count(a));
+        check_requests();
+        auto& m = *targets[1].model;
+        if (mode=="new VB") m.vb.upload(m.raw.data()+m.vb_offset,targets[1].g.vb_bytes);
+        if (mode=="new IB") m.ib.upload(m.raw.data()+m.ib_offset,targets[1].g.ib_bytes);
+        const auto& proof = observed_targets.at(a).mesh;
+        assert(proof[0].current()==(mode!="new VB") && proof[1].current()==(mode!="new IB"));
+        assert(present(observed_chain,0,0)==S_FALSE);
+        assert(frame_records().at(a).revision==revision+1);
+        const bool ready = mode=="both";
+        check_frame(ready ? .875f : 0.f,ready ? .625f : .25f);
+        assert(groups.empty()==ready);
+        std::cout<<"PASS reload "<<mode<<" wear="<<wear<<" revision="<<revision+1<<" frame="<<frame
+                 <<" requests=.875,.625 samples="<<frame_records().at(a).weights[0]<<","<<frame_records().at(b).weights[0]
+                 <<" requested=1,1 groups="<<groups.size()<<"\n";
+        if (!ready) {
+            batch(targets,{old[0],weights(targets[1],0)},0,2);
+            assert(present(observed_chain,0,0)==S_FALSE);
+            check_frame(.875f,.625f);
+            assert(groups.empty());
+        }
+        batch(targets,latest,0,2);
+    }
+
+    for (bool copy_values : {false,true}) {
+        write(targets,latest);
+        assert(observed_targets.size()==2 && groups.size()==2);
+        const auto before = frame;
+        const auto prior = failures;
+        if (copy_values) fail_size = targets[1].key_count*sizeof(float);
+        else fail_next = true;
+        assert(present(observed_chain,0,0)==S_FALSE);
+        assert(failures==prior+1 && !fail_next && !fail_size && frame==before+1);
+        assert(!equipment_weights.samples(frame) && equipment_weights.samples(before)->empty());
+        assert(observed_targets.empty() && ambiguous_targets.empty() && pending.empty());
+        assert(groups.at(a)==TargetSet({a,b}) && groups.at(b)==groups.at(a));
+        check_requests();
+        assert(present(observed_chain,0,0)==S_FALSE);
+        check_frame(0,0);
+        batch(targets,{weights(targets[0],0),weights(targets[1],0)},0,2);
+        assert(present(observed_chain,0,0)==S_FALSE);
+        check_frame(.875f,.625f);
+        assert(groups.empty());
+        batch(targets,latest,0,2);
+        std::cout<<"PASS frame OOM "<<(copy_values ? "sample copy" : "observation set")<<" frame="<<before+1
+                 <<" forwarded, no samples, group retained, zero -> .875,.625 GPU verified\n";
+    }
+    Present::originals.erase(Present::table(observed_chain));
+    observed_chain = nullptr;
+}
+
 int main(int argc,char** argv) {
     assert(argc==5);
     setup_device(false);
@@ -180,4 +279,5 @@ int main(int argc,char** argv) {
     std::cout<<"PASS upload verification: payload="<<size_t(t.g.vertices)*12
              <<" operator new="<<actual_request<<" old proof invalid until subsequent upload\n";
     Submit::originals.erase(Submit::table(queue.Get()));
+    frame_sampling(targets);
 }

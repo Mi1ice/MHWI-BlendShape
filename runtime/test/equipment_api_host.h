@@ -25,9 +25,19 @@ std::map<unsigned, std::weak_ptr<Pair>> pending;
 #include "load_fixture_file.h"
 #include "../src/equipment_api.inc"
 
+namespace {
+uint64_t fixture_frame{};
+const auto& active_weights = equipment_weights.wears();
+const auto& requested_groups = equipment_weights.groups();
+void sample_equipment_weights(const TargetSet& observed) {
+    equipment_weights.sample(++fixture_frame, observed);
+}
+const FrameRecords& frame_records() {
+    return *equipment_weights.samples(fixture_frame);
+}
+
 // Simulate removal before replacing a test installation. The next API refresh
 // resolves the still-equipped model against the new directory.
-namespace {
 void remove_fixture_wear(unsigned part) {
     if (!equipment_catalogue(part).snapshot.player) return;
     revoke_wear(part);

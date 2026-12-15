@@ -374,7 +374,7 @@ void reload_failures() {
         if (mode==1) budget::limits.temporary=4096;
         if (mode==2) budget::limits.resident=baseline-1;
         assert(MHWI_ReloadEquipmentPreviewChecked(handle,0)==MHWI_PREVIEW_RETAINED_TOO_LARGE);
-        assert(!preview.revision && current_request(MHWI_BODY,0,preview)->requested && preview.data.keys[0].by_vertex.data()==bytes);
+        assert(!preview.revision && active_weights[MHWI_BODY].requests.at(0).requested && preview.data.keys[0].by_vertex.data()==bytes);
         assert(weight(handle)==.625f && MHWI_EquipmentWear(handle)==wear);
         assert(budget::ledger.resident==baseline && !budget::ledger.temporary);
         budget::limits={};
@@ -382,7 +382,7 @@ void reload_failures() {
     fail_stage="group preparation"; skip_hits=0; persistent=true;
     assert(!MHWI_SetEquipmentKey(handle,0,0,1));
     deny_allocations=false; fail_stage=nullptr;
-    assert(weight(handle)==.625f && current_request(MHWI_BODY,0,preview)->requested);
+    assert(weight(handle)==.625f && active_weights[MHWI_BODY].requests.at(0).requested);
     // Exercise every public entry while this thread's CRT new keeps failing.
     MHWI_EquipmentInfo info{};
     char name[256]{};

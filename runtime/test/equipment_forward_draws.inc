@@ -65,10 +65,10 @@ void forward_draws(const fs::path& shaders, const fs::path& assets, const fs::pa
     write(targets,{{.5f},{.5f}});
     next_frame();
     // A first grouped request retains zero until both requested draws have supplied proof.
-    for (const auto& t : targets) assert(frame_records.at(t.id).weights[0]==0);
+    for (const auto& t : targets) assert(frame_records().at(t.id).weights[0]==0);
     both(0,0,nullptr);
     next_frame();
-    for (const auto& t : targets) assert(frame_records.at(t.id).weights[0]==.5f);
+    for (const auto& t : targets) assert(frame_records().at(t.id).weights[0]==.5f);
     both(.5f,.5f,"half");
     {
         Commands cmd;

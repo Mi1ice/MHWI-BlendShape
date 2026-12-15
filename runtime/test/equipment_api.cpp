@@ -53,6 +53,41 @@ int main(int argc, char** argv) {
     };
     const DrawTarget chest_draw{MHWI_BODY, 1}, waist_draw{MHWI_WAIST, 0};
     check_weights(0, 0);
+    const DrawTarget wrist{MHWI_ARMS,0}, sibling{MHWI_BODY,0};
+    sample_equipment_weights({});
+    for (auto id : {chest_draw, waist_draw, wrist, sibling})
+        assert(!frame_records().at(id).requested && frame_records().at(id).weights.at(0)==0);
+    uint32_t failed = 99;
+    MHWI_EquipmentWrite repeated[]{{body.generation,1,0,.75f}, {waist.generation,0,0,.25f},
+                                    {body.generation,1,0,0}};
+    assert(MHWI_SetEquipmentKeys(nullptr,1,&failed)==MHWI_GROUP_REJECTED && failed==MHWI_EQUIPMENT_SLOTS);
+    failed = 99;
+    assert(MHWI_SetEquipmentKeys(repeated,0,&failed)==MHWI_GROUP_REJECTED && failed==MHWI_EQUIPMENT_SLOTS);
+    assert(MHWI_SetEquipmentKeys(repeated,3,&failed)==MHWI_GROUP_ACCEPTED && failed==MHWI_EQUIPMENT_SLOTS);
+    check_weights(0,.25f);
+    const auto original_groups = requested_groups;
+    assert(original_groups.at(chest_draw)==TargetSet({chest_draw,waist_draw}));
+    const MHWI_EquipmentWrite invalid[]{{waist.generation,0,1,0}, {body.generation,99,0,0},
+        {writer.generation,1,0,0}, {writer.generation,0,0,NAN}, {writer.generation,0,0,INFINITY},
+        {body.generation,1,0,-.1f}, {body.generation,1,0,1.1f}, {waist.generation+MHWI_EQUIPMENT_SLOTS,0,0,1}};
+    for (const auto& bad : invalid) {
+        const MHWI_EquipmentWrite batch[]{{writer.generation,0,0,.5f}, {body.generation,1,0,.5f}, bad};
+        const auto result = MHWI_SetEquipmentKeys(batch,3,&failed);
+        assert(result==(bad.handle==waist.generation+MHWI_EQUIPMENT_SLOTS ? MHWI_GROUP_STALE : MHWI_GROUP_REJECTED));
+        assert(failed==bad.handle%MHWI_EQUIPMENT_SLOTS && requested_groups==original_groups);
+        check_weights(0,.25f);
+        assert(MHWI_GetEquipmentKeyWeight(writer.generation,0,0,&value) && value==0);
+        std::cout << "reject result=" << result << " failed=" << failed << " requests=0,.25,0 groups=2\n";
+    }
+    repeated[0].weight = NAN;
+    assert(MHWI_SetEquipmentKeys(repeated,3,&failed)==MHWI_GROUP_REJECTED && failed==MHWI_BODY);
+    assert(requested_groups==original_groups && !frame_records().at(chest_draw).requested);
+    sample_equipment_weights({chest_draw,waist_draw});
+    assert(!frame_records().at(wrist).requested && frame_records().at(chest_draw).requested);
+    assert(frame_records().at(chest_draw).weights[0]==0 && frame_records().at(waist_draw).weights[0]==.25f);
+    assert(requested_groups.empty());
+    std::cout << "PASS duplicate last zero, invalid overwritten item, atomic rejection, frame=" << fixture_frame
+              << " samples=0,.25,0 requested=1,1,0\n";
     uint64_t serial = 0;
     auto group_command = [&](float chest_value, float waist_value) {
         EquipmentCommandApi api{};
@@ -70,19 +105,44 @@ int main(int argc, char** argv) {
     sample_equipment_weights({});
     assert(group_command(.8f, .6f) == "group 1 result=1\n");
     check_weights(.8f, .6f);
-    assert(frame_records.at(chest_draw).weights.front() == 0 && frame_records.at(waist_draw).weights.front() == 0);
+    assert(frame_records().at(chest_draw).weights.front() == 0 && frame_records().at(waist_draw).weights.front() == 0);
     sample_equipment_weights({chest_draw});
-    assert(frame_records.at(chest_draw).weights.front() == 0 && frame_records.at(waist_draw).weights.front() == 0);
+    assert(frame_records().at(chest_draw).weights.front() == 0 && frame_records().at(waist_draw).weights.front() == 0);
     sample_equipment_weights({chest_draw, waist_draw});
-    assert(frame_records.at(chest_draw).weights.front() == .8f && frame_records.at(waist_draw).weights.front() == .6f);
+    assert(frame_records().at(chest_draw).weights.front() == .8f && frame_records().at(waist_draw).weights.front() == .6f);
     assert(MHWI_SetEquipmentKey(body.generation, 1, 0, 0));
     check_weights(0, .6f);
     assert(MHWI_SetEquipmentKey(body.generation, 1, 0, .8f));
     assert(MHWI_SetEquipmentKey(waist.generation, 0, 0, 0));
     check_weights(.8f, 0);
     assert(MHWI_SetEquipmentKey(waist.generation, 0, 0, .6f));
+    const MHWI_EquipmentWrite abc[]{{body.generation,1,0,.8f}, {writer.generation,0,0,.25f},
+                                    {waist.generation,0,0,.6f}};
+    const MHWI_EquipmentWrite bd[]{{writer.generation,0,0,.5f}, {body.generation,0,0,0}};
+    assert(MHWI_SetEquipmentKeys(abc,3,&failed)==MHWI_GROUP_ACCEPTED && failed==MHWI_EQUIPMENT_SLOTS);
+    assert(requested_groups.at(wrist)==TargetSet({chest_draw,wrist,waist_draw}));
+    assert(MHWI_SetEquipmentKeys(bd,2,&failed)==MHWI_GROUP_ACCEPTED && failed==MHWI_EQUIPMENT_SLOTS);
+    assert(requested_groups.at(wrist)==TargetSet({wrist,sibling}) && requested_groups.at(sibling)==requested_groups.at(wrist));
+    assert(requested_groups.at(chest_draw)==TargetSet({chest_draw,waist_draw}) &&
+           requested_groups.at(waist_draw)==requested_groups.at(chest_draw));
+    assert(MHWI_SetEquipmentKey(writer.generation,0,0,0));
+    assert(requested_groups.at(wrist)==TargetSet{wrist} && requested_groups.at(sibling)==TargetSet{sibling});
+    sample_equipment_weights({});
+    assert(requested_groups.size()==2 && frame_records().at(chest_draw).weights[0]==.8f);
+    assert(frame_records().at(wrist).requested && frame_records().at(wrist).weights[0]==0);
+    ++fixture_frame; // No publication at this boundary. F-2 must never be reused.
+    assert(!equipment_weights.samples(fixture_frame));
+    sample_equipment_weights({});
+    assert(frame_records().at(chest_draw).weights[0]==0 && frame_records().at(waist_draw).weights[0]==0);
+    check_weights(.8f,.6f);
     equip(0x700000, "pl/f_equip/other/wst/mod/other", {1}, MHWI_WAIST);
     assert(group_command(.3f, 1.f) == "group 2 result=2 failed_part=waist\n");
+    assert(requested_groups.size()==1 && requested_groups.at(chest_draw)==TargetSet{chest_draw});
+    assert(!frame_records().count(waist_draw));
+    sample_equipment_weights({});
+    assert(requested_groups.empty() && frame_records().at(chest_draw).weights[0]==.8f);
+    std::cout << "PASS ABC + BD, single B, gap zero, revoke C, frame=" << fixture_frame
+              << " A=.8 B=0 D=0 groups=0\n";
     assert(!MHWI_SetEquipmentKey(waist.generation, 0, 0, 1));
     equip(0x700000, waist_model, masks, MHWI_WAIST);
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
@@ -322,7 +382,7 @@ int main(int argc, char** argv) {
     assert(MHWI_GetEquipmentKeyWeight(head.generation, 0, 1, &value) && value == .25f);
     assert(MHWI_GetEquipmentKeyWeight(head.generation, 0, 0, &value) && value == .6f);
     sample_equipment_weights({});
-    assert((frame_records.at({MHWI_HEAD, 0}).weights == std::vector<float>{.6f, .25f}));
+    assert((frame_records().at({MHWI_HEAD, 0}).weights == std::vector<float>{.6f, .25f}));
     std::cout << "PASS V4 reload: both key weights reach the draw sample\n";
     fs::remove_all(root);
     std::cout << "PASS missing, sharing violation, corrupt record, unattributed file, isolated wrist=0.6\n";

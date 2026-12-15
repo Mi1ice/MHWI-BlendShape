@@ -254,7 +254,7 @@ void shader_draws(const fs::path& shaders, const fs::path& assets, const fs::pat
         if (which==PairCase::new_frame || which==PairCase::revision || which==PairCase::queue)
             assert(state.candidates.size()==2 && state.candidates.front().weight && state.candidates.back().weight);
         if (which==PairCase::new_frame) ++frame;
-        auto& preview=*frame_records.at(target.id).preview;
+        auto& preview=fixture_resource(target.id);
         if (which==PairCase::revision) ++preview.revision;
         if (which==PairCase::queue) {
             D3D12_COMMAND_QUEUE_DESC desc{};

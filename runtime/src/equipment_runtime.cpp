@@ -220,7 +220,8 @@ void refresh_equipment(); // Caller holds state_mutex.
 
 std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDrawPass pass,
                                           DrawTarget target, const std::shared_ptr<mhwi::VerifiedMeshStream>& vertices,
-                                          const SampledRecord& record, size_t prefix) {
+                                          const SampledRecord& record, const mhwi::equipment::Preview& preview,
+                                          size_t prefix) {
     auto found = pending.find(key);
     if (pass != mhwi::EquipmentDrawPass::forward && found != pending.end()) {
         auto pair = found->second.lock();
@@ -241,7 +242,6 @@ std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDra
         log("fallback reason=weight_slots completed=%llu\n", completed);
         return {};
     }
-    const auto& preview = *record.preview;
     const auto& bytes = vertices->record_vertices.at(preview.record_draw);
     if (!write_equipment_vertices(*slot, bytes, preview.data.geometry.stride, preview.data.keys, record.weights, prefix))
         return {};
@@ -501,23 +501,26 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
         const auto entry = lists.find(list);
         if (entry != lists.end()) try {
             auto& state = entry->second;
+            const auto* samples = equipment_weights.samples(frame);
             const SampledRecord* record = nullptr;
+            const mhwi::equipment::Preview* resource = nullptr;
             DrawTarget record_target{};
             std::array<mhwi::MeshBinding, 2> record_bindings{};
             UINT prefix{};
-            if (instances == 1 && !first) for (const auto& [target, sample] : frame_records) {
-                const auto& preview = *sample.preview;
-                if (preview.revision != sample.revision) continue;
-                const auto view = mhwi::record_view(preview.data.geometry, state.vertex, state.index, indices, start, base);
+            if (instances == 1 && !first && samples) for (const auto& [target, sample] : *samples) {
+                const auto* preview = current_resource(target, sample.wear, sample.revision, sample.weights.size());
+                if (!preview) continue;
+                const auto view = mhwi::record_view(preview->data.geometry, state.vertex, state.index, indices, start, base);
                 if (!view) continue;
                 const auto v = mesh_resources.find(view->vb_resource), i = mesh_resources.find(view->ib_resource);
                 if (v == mesh_resources.end() || i == mesh_resources.end()) continue;
                 const auto vb = v->second.lock(), ib = i->second.lock();
-                const auto id = preview.record_draw;
+                const auto id = preview->record_draw;
                 if (!vb || !ib || !vb->ready() || !ib->ready() ||
                     !vb->record_vertices.count(id) || !ib->record_indices.count(id)) continue;
                 if (record) { record = nullptr; break; }
                 record = &sample;
+                resource = preview;
                 record_target = target;
                 record_bindings = {mhwi::MeshBinding{vb,vb->generation}, mhwi::MeshBinding{ib,ib->generation}};
                 prefix = view->prefix;
@@ -534,7 +537,7 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                 const auto pass = pipeline ? pipeline->pass : mhwi::EquipmentDrawPass::none;
                 if (observer_output.load() != INVALID_HANDLE_VALUE && frame % 120 == 0)
                     log("record_binding frame=%llu part=%u lod0=%u physical=%u pass=%d family=%d vb=0x%llx ib=0x%llx prefix=%u stride=%u start=%u count=%u base=%d\n",
-                        frame+1, record_target.first, record_target.second, record->preview->data.geometry.record,
+                        frame+1, record_target.first, record_target.second, resource->data.geometry.record,
                         static_cast<int>(pass), pipeline ? static_cast<int>(pipeline->family) : -1,
                         state.vertex.BufferLocation, state.index.BufferLocation, prefix, state.vertex.StrideInBytes,
                         start, indices, base);
@@ -562,12 +565,12 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                     if (can_submit_weights && predicates_ready && state.last_queue == target_queue.Get() &&
                         record->requested && pipeline->record_layout && owner_layout && vertices &&
                         state.has_reset && !state.predicated && (state.dsv || pass == mhwi::EquipmentDrawPass::forward)) {
-                        pair = record_weight(key, pass, record_target, vertices, *record, prefix);
+                        pair = record_weight(key, pass, record_target, vertices, *record, *resource, prefix);
                         if (pair) {
                             gate_offset = predicate_offset(*pair->slot, pass);
                             original_vertex = state.vertex;
                             deformed_vertex = {equipment_vertices[*pair->slot].buffer->GetGPUVirtualAddress(),
-                                               prefix + record->preview->data.geometry.vertices * state.vertex.StrideInBytes,
+                                               prefix + resource->data.geometry.vertices * state.vertex.StrideInBytes,
                                                state.vertex.StrideInBytes};
                         }
                     }
@@ -709,12 +712,9 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
             // A wear can change between recording and submission. Only current
             // pairs participate in ambiguity checks and atomic group availability.
             if (!weight || weight->sampled_frame != frame) continue;
-            const auto generation = weight->part ? attachments[weight->part - 1].generation : catalogue.generation;
-            if (weight->generation != generation) continue;
-            if (!weight->record_weights.empty()) {
-                const auto it = frame_records.find(weight->target);
-                if (it == frame_records.end() || it->second.preview->revision != weight->revision) continue;
-            }
+            if (!equipment_weights.is_current(frame, weight->target, weight->generation, weight->revision) ||
+                !current_resource(weight->target, weight->generation, weight->revision, weight->record_weights.size()))
+                continue;
             if (weight == batch[color].weight && batch[i].mesh[0].current() && batch[i].mesh[1].current() &&
                    batch[color].mesh[0].current() && batch[color].mesh[1].current()) {
                 if (eligible < selected.size()) selected[eligible] = pairs.back();
@@ -910,7 +910,7 @@ void sample_verified_draws() {
     for (const auto& [target, proof] : observed_targets)
         if (!ambiguous_targets.count(target) && equipment_catalogue(target.first).generation == proof.wear &&
             proof.mesh[0].current() && proof.mesh[1].current()) observed.insert(target);
-    sample_equipment_weights(observed);
+    equipment_weights.sample(frame, observed);
     observed_targets.clear();
     ambiguous_targets.clear();
     pending.clear();
@@ -926,7 +926,7 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT fla
         try {
             sample_verified_draws();
         } catch (const std::bad_alloc&) {
-            frame_records.clear();
+            equipment_weights.discard_frame();
             observed_targets.clear();
             ambiguous_targets.clear();
             pending.clear();

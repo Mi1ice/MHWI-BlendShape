@@ -1,76 +1,33 @@
 mhwi::equipment::InstalledEquipment installed_equipment;
 std::array<mhwi::equipment::EquippedSlotCatalogue, MHWI_EQUIPMENT_SLOTS - 1> attachments;
 
-// Protected by state_mutex. Draw recording reads this immutable frame sample.
 using DrawTarget = std::pair<unsigned, unsigned>; // part, LOD 0 ordinal
 using TargetSet = std::set<DrawTarget>;
-using DrawGroups = std::map<DrawTarget, TargetSet>;
-DrawGroups requested_groups{};
-struct SampledRecord {
-    mhwi::equipment::Preview* preview;
-    uint64_t wear, revision;
-    std::vector<float> weights;
-    bool requested;
-};
-std::map<DrawTarget, SampledRecord> frame_records;
 const mhwi::equipment::EquippedSlotCatalogue& equipment_catalogue(unsigned part);
-#include "equipment_weights.inc"
 
-void replace_draw_group(DrawGroups& groups, const TargetSet& members) {
-    for (auto& entry : groups)
-        for (auto member : members) entry.second.erase(member);
-    for (auto member : members) groups[member] = members;
+uint64_t equipment_selection(unsigned part) {
+    const auto& slot = equipment_catalogue(part);
+    const auto selection = slot.generation + slot.reloads;
+    return selection * MHWI_EQUIPMENT_SLOTS + part;
 }
-void forget_equipment_part(unsigned part) noexcept {
-    active_weights[part] = {};
-    for (auto it = requested_groups.begin(); it != requested_groups.end();) {
-        if (it->first.first == part) it = requested_groups.erase(it);
-        else {
-            auto& members = it->second;
-            members.erase(members.lower_bound({part,0}), members.lower_bound({part+1,0}));
-            ++it;
-        }
-    }
-    for (auto it = frame_records.begin(); it != frame_records.end();)
-        if (it->first.first == part) it = frame_records.erase(it);
-        else ++it;
+int current_equipment_mesh(uint64_t handle, uint32_t mesh, uint32_t& key_count) {
+    const auto part = static_cast<unsigned>(handle % MHWI_EQUIPMENT_SLOTS);
+    const auto& slot = equipment_catalogue(part);
+    if (!slot.snapshot.player || handle != equipment_selection(part)) return MHWI_GROUP_STALE;
+    if (mesh >= slot.records.size()) return MHWI_GROUP_REJECTED;
+    if (const auto* preview = installed_equipment.find(slot, mesh, part)) {
+        key_count = preview->data.geometry.record == slot.records[mesh] ? static_cast<uint32_t>(preview->data.keys.size()) : 0;
+    } else key_count = 0;
+    return MHWI_GROUP_ACCEPTED;
 }
-bool draw_group_ready(const TargetSet& required, const TargetSet& available) {
-    return std::includes(available.begin(), available.end(), required.begin(), required.end());
+
+const mhwi::equipment::Preview* current_resource(DrawTarget target, uint64_t wear, uint64_t revision, size_t keys) {
+    const auto [part, mesh] = target;
+    const auto& slot = equipment_catalogue(part);
+    if (slot.generation != wear) return nullptr;
+    const auto* preview = installed_equipment.find(slot, mesh, part);
+    if (!preview || preview->revision != revision || preview->data.keys.size() != keys ||
+        preview->data.geometry.record != slot.records[mesh]) return nullptr;
+    return preview;
 }
-void sample_equipment_weights(const TargetSet& observed) {
-    decltype(frame_records) next;
-    for (unsigned part = 0; part < MHWI_EQUIPMENT_SLOTS; ++part) {
-        const auto& wear = equipment_catalogue(part);
-        if (!wear.snapshot.player) continue;
-        const auto normalized = mhwi::equipment::wear_model_path(wear.snapshot);
-        const auto path = normalized.view();
-        for (auto it = installed_equipment.previews.lower_bound(mhwi::equipment::TargetView{path, 0});
-             it != installed_equipment.previews.end() && it->first.first == path; ++it) {
-            auto& preview = it->second;
-            const auto mesh = it->first.second;
-            if (const auto* request = current_request(part, mesh, preview))
-                next.emplace(DrawTarget{part, mesh}, SampledRecord{&preview, wear.generation,
-                                      preview.revision, request->values, request->requested});
-        }
-    }
-    // Publish a multi-record change only at a frame boundary, once every
-    // member has a current, verified draw. Until then record the old values
-    // (also at zero) to obtain evidence for subsequent frame boundaries.
-    for (const auto& [target, members] : requested_groups) {
-        if (members.size() <= 1 || draw_group_ready(members, observed)) continue;
-        auto sample = next.find(target);
-        if (sample != next.end()) {
-            auto& s = sample->second;
-            const auto it = frame_records.find(target);
-            if (it != frame_records.end() && it->second.wear == s.wear && it->second.revision == s.revision)
-                s.weights = it->second.weights;
-            else std::fill(s.weights.begin(), s.weights.end(), 0.f);
-        }
-    }
-    frame_records.swap(next);
-    for (auto it = requested_groups.begin(); it != requested_groups.end();) {
-        if (it->second.size() <= 1 || draw_group_ready(it->second, observed)) it = requested_groups.erase(it);
-        else ++it;
-    }
-}
+#include "equipment_weights.inc"

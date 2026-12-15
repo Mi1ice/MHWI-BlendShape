@@ -90,6 +90,9 @@ try {
     foreach ($mode in 'success','copy','bind','draw','publication','late','prerequisite') {
         Invoke-Checked ./hook_readiness.exe @($mode,"$out/chainmail",$chain)
     }
+    foreach ($mode in 'write-first','disable-first') {
+        Invoke-Checked ./hook_readiness.exe @($mode,"$out/new","$out/new/pl/m_equip/pl001_0000/arm/mod/m_arm001_0000.mhwishape")
+    }
     Invoke-Checked ./draw_allocation.exe @("$out/chainmail",$chain,"$out/new","$out/new/pl/m_equip/pl001_0000/arm/mod/m_arm001_0000.mhwishape")
     if ($ShaderFixtures) {
         Invoke-Checked cl.exe ($flags + @("$PSScriptRoot/equipment_pipeline.cpp",'/Fe:equipment_pipeline.exe','/link','bcrypt.lib','d3dcompiler.lib'))

@@ -14,6 +14,8 @@ BOOL WINAPI protect_slot(void* address, SIZE_T size, DWORD protection, DWORD* pr
     return VirtualProtect(address,size,protection,previous);
 }
 }
+#include <future>
+#define MHWI_AUTHOR_TEST
 #define VirtualProtect protect_slot
 #define MHWI_HOOK_READINESS_TEST
 #include "equipment_draws.cpp"
@@ -148,6 +150,51 @@ void late_failure(const Target& t) {
     native_copy(D3D12_COMMAND_LIST_TYPE_COMPUTE);
 }
 
+// Isolated process per order. Pause at the API boundary or inside group preparation.
+std::promise<void> reached, resume_write;
+const char* pause_stage{};
+void write_race(bool write_first, const char* root, const char* shape) {
+    const auto a = load_target(root, shape, 0).id;
+    const auto b = load_target(root, shape, 1).id;
+    assert(finish_hook_startup(true));
+    const auto handle = equipment_selection(a.first);
+    assert(MHWI_SetEquipmentKey(handle, a.second, 0, .25f));
+    next_frame();
+    const MHWI_EquipmentWrite writes[]{{handle,a.second,0,.75f}, {handle,b.second,0,.5f}};
+    pause_stage = write_first ? "group preparation" : "before weight lock";
+    mhwi::author::inject = [](const char* stage) {
+        if (!strcmp(stage, pause_stage)) {
+            reached.set_value();
+            resume_write.get_future().wait();
+        }
+    };
+    unsigned failed = 99;
+    auto writer = std::async(std::launch::async, [&] { return MHWI_SetEquipmentKeys(writes, 2, &failed); });
+    assert(reached.get_future().wait_for(std::chrono::seconds(10)) == std::future_status::ready);
+    if (write_first) {
+        assert(!state_mutex.try_lock() && runtime_ready.load());
+        resume_write.set_value();
+    }
+    assert(!required_hook(false, "COMPUTE", "CopyBufferRegion"));
+    assert(!runtime_ready.load() && !can_submit_weights);
+    if (!write_first) resume_write.set_value();
+    const int result = writer.get();
+    mhwi::author::inject = nullptr;
+    assert(result == (write_first ? MHWI_GROUP_ACCEPTED : MHWI_GROUP_REJECTED));
+    assert(failed == MHWI_EQUIPMENT_SLOTS);
+    assert(!MHWI_SetEquipmentKey(handle, a.second, 0, 1));
+    float x{}, y{};
+    assert(MHWI_GetEquipmentKeyWeight(handle, a.second, 0, &x) && x == (write_first ? .75f : .25f));
+    assert(MHWI_GetEquipmentKeyWeight(handle, b.second, 0, &y) && y == (write_first ? .5f : 0.f));
+    const auto& groups = equipment_weights.groups();
+    if (write_first) assert(groups.size()==2 && groups.at(a)==TargetSet({a,b}) && groups.at(b)==groups.at(a));
+    else assert(groups.empty());
+    assert(frame_records().at(a).weights[0]==.25f && !frame_records().at(b).requested);
+    assert(equipment_weights.wears()[b.first].requests.at(1).requested == write_first);
+    std::cout << "PASS weight race write_first=" << write_first << " result=" << result << " failed=" << failed
+              << " requests=" << x << "," << y << " groups=" << groups.size() << " frame=" << frame << " samples=.25,0\n";
+}
+
 void run(std::string_view mode, const char* root, const char* shape) {
     use_installed_hooks = true;
     setup_device(false);
@@ -226,6 +273,10 @@ void run(std::string_view mode, const char* root, const char* shape) {
 int main(int argc, char** argv) {
     assert(argc == 4);
     const std::string mode = argv[1];
+    if (mode == "write-first" || mode == "disable-first") {
+        write_race(mode == "write-first", argv[2], argv[3]);
+        return 0;
+    }
     const std::string path = "hook-"+mode+".log";
     observer_output = CreateFileA(path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,0,nullptr);
     assert(observer_output != INVALID_HANDLE_VALUE);
