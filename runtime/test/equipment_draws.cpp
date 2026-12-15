@@ -562,5 +562,29 @@ int main(int argc,char** argv) {
         assert(frame_records().at(targets[4].id).weights==fixed[4]);
     }
     std::cout<<"PASS unknown layout native draw, resource destruction/rebuild, stale recorded wear and unchanged body\n";
+    {
+        // Give the unrequested arm the same draw range as the requested body.
+        auto& other=fixture_resource(targets[0].id);
+        const auto& body=targets[4];
+        const auto physical=other.data.geometry.record;
+        other.data.geometry=body.g;
+        other.data.geometry.record=physical;
+        next_frame();
+        assert(!frame_records().at(targets[0].id).requested && frame_records().at(body.id).requested);
+        auto check_body=[&](bool unique) {
+            Commands commands;
+            auto result=record(commands,body,mhwi::EquipmentDrawPass::forward,unique ? fixed[4] : zero[4]);
+            assert(lists.at(commands.list.Get()).candidates.size()==size_t(unique));
+            assert(result.copied_view==unique);
+            commands.execute();
+            result.check();
+        };
+        check_body(true); // Same range alone cannot prove the arm's uploads.
+        other.record_draw=fixture_resource(body.id).record_draw;
+        check_body(false);
+        ++other.revision;
+        check_body(true); // The second sample is now stale.
+        std::cout<<"PASS unrequested draw match rejects ambiguity, missing upload or stale revision restores uniqueness\n";
+    }
 }
 #endif

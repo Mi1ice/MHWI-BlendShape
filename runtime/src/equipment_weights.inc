@@ -45,6 +45,7 @@ struct SampledRecord {
     uint64_t wear, revision;
     std::vector<float> weights;
     bool requested;
+    unsigned index_count;
 };
 using FrameRecords = std::map<DrawTarget, SampledRecord>;
 
@@ -194,8 +195,10 @@ public:
             const auto& active = active_weights[part];
             for (const auto& request : active.requests) {
                 const DrawTarget target{part, request.mesh};
-                if (!current_resource(target, active.generation, request.revision, request.values.size())) continue;
-                next.emplace(target, SampledRecord{active.generation, request.revision, request.values, request.requested});
+                const auto* preview = current_resource(target, active.generation, request.revision, request.values.size());
+                if (!preview) continue;
+                next.emplace(target, SampledRecord{active.generation, request.revision, request.values,
+                                                   request.requested, preview->data.geometry.indices});
             }
         }
         // Publish a multi-record change only at a frame boundary, once every

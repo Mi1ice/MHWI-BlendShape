@@ -507,6 +507,8 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
             std::array<mhwi::MeshBinding, 2> record_bindings{};
             UINT prefix{};
             if (instances == 1 && !first && samples) for (const auto& [target, sample] : *samples) {
+                // Reject only definite record_view misses. Unrequested matches still count for uniqueness.
+                if (indices != sample.index_count) continue;
                 const auto* preview = current_resource(target, sample.wear, sample.revision, sample.weights.size());
                 if (!preview) continue;
                 const auto view = mhwi::record_view(preview->data.geometry, state.vertex, state.index, indices, start, base);
