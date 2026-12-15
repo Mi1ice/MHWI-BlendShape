@@ -11,9 +11,7 @@ struct Preview {
     std::filesystem::path file;
     std::string label;
     Submesh data;
-    std::vector<float> weights;
     size_t record_draw{};
-    bool requested{};
     uint64_t revision{};
 };
 
@@ -26,7 +24,6 @@ struct InstalledEquipment {
     std::filesystem::path native, extracted;
     PackedGeometry packed;
     std::map<TargetId, Preview, TargetOrder> previews;
-    std::array<uint64_t, MHWI_EQUIPMENT_SLOTS> reloads{};
 
     int read(const std::filesystem::path& file, Submesh& target,
              TargetId& attributed, char (&reason)[256], const std::string& registered_model = {},
@@ -61,15 +58,11 @@ struct InstalledEquipment {
         auto it = previews.find(TargetView{wear_model_path(wear.snapshot).view(), mesh});
         return it != previews.end() && it->second.data.slot == part_names[part] ? &it->second : nullptr;
     }
-    void begin_wear(const EquippedSlotCatalogue& wear, unsigned part = MHWI_BODY) {
-        if (!wear.snapshot.player) return;
-        const auto normalized = wear_model_path(wear.snapshot);
-        const auto path = normalized.view();
-        for (auto it = previews.lower_bound(TargetView{path, 0}); it != previews.end() && it->first.first == path; ++it)
-            if (it->second.data.slot == part_names[part]) {
-                std::fill(it->second.weights.begin(), it->second.weights.end(), 0.f);
-                it->second.requested = false;
-            }
+    void publish_reload(Preview& preview, Submesh& target, author::Charge& candidate) noexcept {
+        static_assert(std::is_nothrow_swappable_v<Submesh>);
+        std::swap(preview.data, target);
+        preview.charge.swap(candidate);
+        ++preview.revision;
     }
 };
 }

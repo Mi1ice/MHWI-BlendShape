@@ -150,7 +150,8 @@ Target load_target(const fs::path& root, fs::path shape, unsigned requested = UI
     const auto part=static_cast<unsigned>(std::find(std::begin(part_names),std::end(part_names),slot)-std::begin(part_names));
     assert(part < MHWI_EQUIPMENT_SLOTS);
     auto& model=models[path];
-    auto& wear=part ? attachments[part-1] : catalogue;
+    const auto& current=equipment_catalogue(part);
+    SlotChange wear{current.snapshot,current.records};
     if (model.raw.empty()) {
         model.raw=read_model(root,path);
         model.vb_offset=field<uint64_t>(model.raw.data()+80);
@@ -160,18 +161,19 @@ Target load_target(const fs::path& root, fs::path shape, unsigned requested = UI
             if (field<uint16_t>(model.raw.data()+table+80*i+8)&1) wear.records.push_back(i);
         wear.snapshot.player=0xabc000;
         wear.snapshot.owner=wear.snapshot.player + 0x100*part;
-        wear.generation=1;
         std::memcpy(owners.data()+256*part+160,&wear.snapshot.owner,sizeof(wear.snapshot.owner));
         assert(path.size()<wear.snapshot.path.size());
         std::memcpy(wear.snapshot.path.data(),path.c_str(),path.size()+1);
     }
+    revoke_wear(part);
+    publish_wear(part,wear,prepare_wear(part,current.generation+1,wear));
     const auto& g=preview.data.geometry;
     shape.replace_extension();
     shape += "-lod0-" + std::to_string(ordinal) + ".f32";
     std::ifstream ref(shape,std::ios::binary);
-    std::vector<float> deltas(size_t(g.vertices)*3*preview.weights.size());
+    std::vector<float> deltas(size_t(g.vertices)*3*preview.data.keys.size());
     assert(ref.read(reinterpret_cast<char*>(deltas.data()),deltas.size()*4));
-    return {{part,ordinal},g,&model,std::move(deltas),preview.weights.size()};
+    return {{part,ordinal},g,&model,std::move(deltas),preview.data.keys.size()};
 }
 struct Result {
     const Target* target;
@@ -501,9 +503,9 @@ int main(int argc,char** argv) {
         auto stale=record(commands,targets[0],mhwi::EquipmentDrawPass::forward,zero[0],false,false);
         auto body=record(commands,targets[4],mhwi::EquipmentDrawPass::forward,fixed[4]);
         auto& wear=attachments[MHWI_ARMS-1];
-        ++wear.generation;
-        installed_equipment.begin_wear(wear,MHWI_ARMS);
-        forget_equipment_part(MHWI_ARMS);
+        SlotChange next{wear.snapshot,wear.records};
+        revoke_wear(MHWI_ARMS);
+        publish_wear(MHWI_ARMS,next,prepare_wear(MHWI_ARMS,wear.generation+1,next));
         commands.execute();
         stale.check();
         body.check();

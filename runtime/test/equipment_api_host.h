@@ -25,3 +25,17 @@ std::map<unsigned, std::weak_ptr<Pair>> pending;
 #include "load_fixture_file.h"
 #include "../src/equipment_api.inc"
 
+// Simulate removal before replacing a test installation. The next API refresh
+// resolves the still-equipped model against the new directory.
+namespace {
+void remove_fixture_wear(unsigned part) {
+    if (!equipment_catalogue(part).snapshot.player) return;
+    revoke_wear(part);
+    mhwi::equipment::SlotChange empty;
+    publish_wear(part, empty, {});
+}
+void remove_fixture_wears() {
+    for (unsigned part = 0; part < MHWI_EQUIPMENT_SLOTS; ++part) remove_fixture_wear(part);
+}
+}
+

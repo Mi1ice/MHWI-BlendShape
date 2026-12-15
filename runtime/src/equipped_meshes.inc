@@ -14,13 +14,15 @@ struct SampledRecord {
 };
 std::map<DrawTarget, SampledRecord> frame_records;
 const mhwi::equipment::EquippedSlotCatalogue& equipment_catalogue(unsigned part);
+#include "equipment_weights.inc"
 
 void replace_draw_group(DrawGroups& groups, const TargetSet& members) {
     for (auto& entry : groups)
         for (auto member : members) entry.second.erase(member);
     for (auto member : members) groups[member] = members;
 }
-void forget_equipment_part(unsigned part) {
+void forget_equipment_part(unsigned part) noexcept {
+    active_weights[part] = {};
     for (auto it = requested_groups.begin(); it != requested_groups.end();) {
         if (it->first.first == part) it = requested_groups.erase(it);
         else {
@@ -47,10 +49,9 @@ void sample_equipment_weights(const TargetSet& observed) {
              it != installed_equipment.previews.end() && it->first.first == path; ++it) {
             auto& preview = it->second;
             const auto mesh = it->first.second;
-            if (mesh < wear.records.size() && wear.records[mesh] == preview.data.geometry.record &&
-                preview.data.slot == mhwi::equipment::part_names[part])
+            if (const auto* request = current_request(part, mesh, preview))
                 next.emplace(DrawTarget{part, mesh}, SampledRecord{&preview, wear.generation,
-                                      preview.revision, preview.weights, preview.requested});
+                                      preview.revision, request->values, request->requested});
         }
     }
     // Publish a multi-record change only at a frame boundary, once every

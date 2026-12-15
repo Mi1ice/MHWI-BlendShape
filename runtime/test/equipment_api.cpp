@@ -123,6 +123,7 @@ int main(int argc, char** argv) {
     const auto& file = body_file;
     auto check_body = [&](bool configured, uint32_t expected, unsigned error_mesh = 0) {
         file_errors.clear(); // Each install scenario represents a fresh startup.
+        remove_fixture_wear(MHWI_BODY);
         installed_equipment.previews.erase({body_model, 0});
         installed_equipment.previews.erase({body_model, 1});
         if (configured) assert(!load_fixture_file(file,error_mesh));
@@ -206,8 +207,10 @@ int main(int argc, char** argv) {
     // A separate startup with a damaged wrist record still admits the body file.
     fs::remove(root / body_model);
     write_fixture(file,both_body);
+    remove_fixture_wear(MHWI_BODY);
     assert(load_fixture_file(body_file));
     assert(load_fixture_file(body_file,1));
+    assert(MHWI_EquipmentAt(MHWI_BODY, &body));
     assert(MHWI_SetEquipmentKey(body.generation, 1, 0, .5f));
     const auto header = wrist_blocks.at(0).substr(0,wrist_blocks.at(0).find('\n'));
     write_fixture(broken,{{0,header+"\nbroken key\n"}});

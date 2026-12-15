@@ -72,34 +72,29 @@ inline std::string model_path(const EquippedSlotSnapshot& snapshot) {
     return std::string(wear_model_path(snapshot).view());
 }
 
+struct SlotChange {
+    EquippedSlotSnapshot snapshot{};
+    std::vector<unsigned> records;
+
+    template<class Read> bool read_records(Read read) {
+        for (unsigned i = 0; i < snapshot.count; ++i) {
+            uint16_t mask{};
+            if (!read(snapshot.records + i * 80 + 8, mask)) return false;
+            if (mask & 1) records.push_back(i);
+        }
+        return true;
+    }
+};
+
 struct EquippedSlotCatalogue {
     EquippedSlotSnapshot snapshot{};
-    uint64_t generation{};
+    uint64_t generation{}, reloads{};
     std::vector<unsigned> records;
-    template<class Read> bool refresh(Read read, Address base, const Character& target,
-                                      uint64_t target_id, unsigned part) try {
-        auto next = read_equipped_slot(read, base, target, target_id, part);
-        if (next == snapshot) return false;
-        std::vector<unsigned> lod0;
-        for (unsigned i = 0; i < next.count; ++i) {
-            uint16_t mask{};
-            if (!read(next.records + i * 80 + 8, mask)) { next = {}; break; }
-            if (mask & 1) lod0.push_back(i);
-        }
-        if (next.player && !(read_equipped_slot(read, base, target, target_id, part) == next)) next = {};
-        if (!next.player) lod0.clear();
-        if (next == snapshot) return false;
-        snapshot = next;
-        records.swap(lod0);
+
+    void publish(SlotChange& next) noexcept {
+        snapshot = next.snapshot;
+        records.swap(next.records);
         ++generation;
-        return true;
-    } catch (const std::bad_alloc&) {
-        // The observed wear changed but its record list could not be prepared.
-        if (!snapshot.player) return false;
-        snapshot = {};
-        records.clear();
-        ++generation;
-        return true;
     }
 };
 }

@@ -234,6 +234,7 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     check_status(current(MHWI_ARMS).generation,1,MHWI_DATA_BASE_MISMATCH);
     wear(stock,arms,MHWI_ARMS);
     std::cout << "stale group: failed arms, body retained .5; re-equipped both arm meshes zero\n";
+    remove_fixture_wears();
     installed_equipment.previews.clear();
     mhwi::draw_geometry.clear();
     std::ofstream(copy,std::ios::binary).write(reinterpret_cast<const char*>(raw.data()),raw.size());
@@ -249,7 +250,9 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     header.replace(header.rfind(' ',header.rfind(' ')-1)+1,64,alternate.topology);
     blocks[1] = header + "\n\"new\" all 0 9 0\nend\n\"corner\" all 0 8 0\nend\n\"lift\" all 0 7 0\nend\n";
     write_fixture(file,blocks);
-    load_fixture_file(file,1);
+    remove_fixture_wear(MHWI_ARMS);
+    assert(load_fixture_file(file,1));
+    writer = current(MHWI_ARMS).generation;
     check_status(writer,1,MHWI_DATA_LOADED);
     assert(MHWI_SetEquipmentKey(writer,1,named(writer,1,"lift"),.4f));
     expect_weight(MHWI_ARMS,1,"lift",.4f);
@@ -260,16 +263,21 @@ extern "C" __declspec(dllexport) void test_submeshes(int argc, char** argv, Read
     installed_equipment.packed.records.erase({arms,1});
     installed_equipment.packed.digests.erase(arms);
     fs::copy_file(exports / file.lexically_relative(installed_equipment.native), file, fs::copy_options::overwrite_existing);
+    remove_fixture_wear(MHWI_ARMS);
     installed_equipment.previews.erase({arms,1});
     file_errors.clear();
-    load_fixture_file(file,1);
+    assert(!load_fixture_file(file,1));
+    writer = current(MHWI_ARMS).generation;
     check_status(writer,1,MHWI_DATA_UNREADABLE);
     installed_equipment.extracted = stock;
-    load_fixture_file(file,1);
+    remove_fixture_wear(MHWI_ARMS);
+    assert(load_fixture_file(file,1));
+    writer = current(MHWI_ARMS).generation;
     check_status(writer,1,MHWI_DATA_LOADED);
     installed_equipment.extracted.clear();
     std::cout << "missing packed evidence: unavailable; independent extracted MOD3 matches record 6\n";
 
+    remove_fixture_wears();
     const fs::path retired = output / "retired.mhwishape";
     for (const auto* version : {"MHWI_SHAPE_DATA_V1", "MHWI_SHAPE_DATA_V2"}) {
         std::ofstream(retired) << version << " f_body014_0000.mod3 0 0\n";

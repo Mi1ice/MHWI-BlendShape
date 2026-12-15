@@ -21,7 +21,7 @@ std::condition_variable barrier;
 bool paused{}, resume_worker{};
 const fs::path* change_file{};
 const std::string* replacement{};
-bool deny_diagnostic{};
+bool deny_diagnostic{}, deny_publication{};
 thread_local bool measure_geometry{};
 thread_local size_t geometry_bytes{}, geometry_peak{};
 unsigned reopens{}, change_on_reopen=2;
@@ -33,7 +33,8 @@ void observe_retired(size_t keys, size_t weights) noexcept {
     retired_t=budget::ledger.temporary;
     ++retired_observations;
 }
-thread_local bool wait_at_commit{};
+thread_local const char* pause_stage{};
+thread_local bool deny_next{};
 
 void inject(const char* stage) {
     if (change_file && !strcmp(stage,"reopen") && ++reopens==change_on_reopen) {
@@ -41,18 +42,25 @@ void inject(const char* stage) {
         else std::ofstream(*change_file,std::ios::app|std::ios::binary) << "\n";
     }
     if (deny_diagnostic && !strcmp(stage,"reload diagnostic")) deny_allocations=true;
-    if (wait_at_commit && !strcmp(stage, "retain weights")) {
+    if (deny_publication && !strcmp(stage,"reload recheck")) deny_allocations=true;
+    if (pause_stage && !strcmp(stage, pause_stage)) {
         std::unique_lock lock(barrier_mutex);
         paused = true;
         barrier.notify_all();
         barrier.wait(lock, [] { return resume_worker; });
     }
     if (fail_stage && !strcmp(fail_stage, stage) && skip_hits-- == 0) {
+        if (!strcmp(stage, "reload model") || !strcmp(stage, "migration index") || !strncmp(stage, "wear ", 5)) {
+            deny_next = true;
+            deny_allocations = persistent;
+            return;
+        }
         deny_allocations = persistent;
         throw std::bad_alloc{};
     }
 }
 void reset() {
+    remove_fixture_wears();
     installed_equipment.previews.clear();
     mhwi::draw_geometry.clear();
     file_errors.clear();
@@ -315,6 +323,36 @@ void same_directory(const fs::path& root, const std::string& text, const Geometr
     std::cout << "PASS same-directory admission after registration failure; changed-directory rollback\n";
 }
 
+template<class During>
+int paused_reload(uint64_t handle, const char* point, During during) {
+    paused=false; resume_worker=false;
+    int result{};
+    bool finished=false;
+    std::thread worker([&] {
+        pause_stage=point;
+        result=MHWI_ReloadEquipmentPreviewChecked(handle,0);
+        std::lock_guard lock(barrier_mutex);
+        finished=true;
+        barrier.notify_all();
+    });
+    {
+        std::unique_lock lock(barrier_mutex);
+        barrier.wait(lock, [&] { return paused || finished; });
+        assert(paused);
+    }
+    during();
+    {
+        std::lock_guard lock(barrier_mutex);
+        resume_worker=true;
+    }
+    barrier.notify_all();
+    worker.join();
+    assert(!budget::ledger.temporary);
+    return result;
+}
+
+#include "wear_requests.inc"
+
 void reload_failures() {
     discover_installed_equipment();
     auto handle = select_model(0);
@@ -336,7 +374,7 @@ void reload_failures() {
         if (mode==1) budget::limits.temporary=4096;
         if (mode==2) budget::limits.resident=baseline-1;
         assert(MHWI_ReloadEquipmentPreviewChecked(handle,0)==MHWI_PREVIEW_RETAINED_TOO_LARGE);
-        assert(!preview.revision && preview.requested && preview.data.keys[0].by_vertex.data()==bytes);
+        assert(!preview.revision && current_request(MHWI_BODY,0,preview)->requested && preview.data.keys[0].by_vertex.data()==bytes);
         assert(weight(handle)==.625f && MHWI_EquipmentWear(handle)==wear);
         assert(budget::ledger.resident==baseline && !budget::ledger.temporary);
         budget::limits={};
@@ -344,7 +382,7 @@ void reload_failures() {
     fail_stage="group preparation"; skip_hits=0; persistent=true;
     assert(!MHWI_SetEquipmentKey(handle,0,0,1));
     deny_allocations=false; fail_stage=nullptr;
-    assert(weight(handle)==.625f && preview.requested);
+    assert(weight(handle)==.625f && current_request(MHWI_BODY,0,preview)->requested);
     // Exercise every public entry while this thread's CRT new keeps failing.
     MHWI_EquipmentInfo info{};
     char name[256]{};
@@ -366,26 +404,12 @@ void reload_failures() {
     budget::observe_retired=observe_retired;
     retired_observations=0;
     auto overlap = [&](bool supersede, bool change_wear) {
-        paused=false; resume_worker=false;
-        int result{};
-        std::thread worker([&] {
-            wait_at_commit=true;
-            result=MHWI_ReloadEquipmentPreviewChecked(handle,0);
+        const auto result=paused_reload(handle,"retain weights",[&] {
+            assert(budget::ledger.temporary && budget::ledger.resident==baseline);
+            if (supersede) assert(MHWI_ReloadEquipmentPreviewChecked(handle,0)==MHWI_PREVIEW_LOADED);
+            else if (change_wear) select_model(1);
+            else assert(MHWI_SetEquipmentKey(handle,0,0,.875f));
         });
-        {
-            std::unique_lock lock(barrier_mutex);
-            barrier.wait(lock, [] { return paused; });
-        }
-        assert(budget::ledger.temporary && budget::ledger.resident==baseline);
-        if (supersede) assert(MHWI_ReloadEquipmentPreviewChecked(handle,0)==MHWI_PREVIEW_LOADED);
-        else if (change_wear) select_model(1);
-        else assert(MHWI_SetEquipmentKey(handle,0,0,.875f));
-        {
-            std::lock_guard lock(barrier_mutex);
-            resume_worker=true;
-        }
-        barrier.notify_all();
-        worker.join();
         assert(result==(supersede||change_wear ? MHWI_PREVIEW_REJECTED : MHWI_PREVIEW_LOADED));
         assert(!budget::ledger.temporary);
     };
@@ -614,6 +638,7 @@ void logging(const fs::path& path) {
 }
 
 void* operator new(size_t bytes) {
+    if (std::exchange(deny_next,false)) throw std::bad_alloc{};
     if (!deny_allocations) if (void* p=std::malloc(bytes ? bytes : 1)) {
         if (measure_geometry) {
             geometry_bytes+=_msize(p);
@@ -697,6 +722,7 @@ int wmain(int argc, wchar_t** argv) {
         registration();
         pairing_failures(argv[4],text);
         reload_failures();
+        wear_requests(text,geometry);
         observer_output=INVALID_HANDLE_VALUE;
         if (enabled) CloseHandle(file);
     }

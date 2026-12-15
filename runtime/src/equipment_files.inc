@@ -14,7 +14,6 @@ void register_equipment_file(const std::filesystem::path& file, mhwi::equipment:
     try {
         preview.file = file;
         preview.label = file.u8string();
-        preview.weights.resize(target.keys.size());
         preview.record_draw = mhwi::draw_geometry.size();
         mhwi::author::checkpoint("register geometry");
         mhwi::draw_geometry.push_back(target.geometry);
