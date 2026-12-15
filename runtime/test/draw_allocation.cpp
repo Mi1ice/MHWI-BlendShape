@@ -26,10 +26,12 @@ Submit::Function real_submit{};
 ID3D12CommandList* tracked_list{};
 unsigned tracked_forwards{};
 bool fail_after_real_submit{};
+std::function<void()> before_feedback;
 void STDMETHODCALLTYPE observing_submit(Queue* q, UINT n, ID3D12CommandList* const* lists_in) {
     real_submit(q,n,lists_in);
     if (std::find(lists_in,lists_in+n,tracked_list)!=lists_in+n) {
         ++tracked_forwards;
+        if (before_feedback) before_feedback();
         if (fail_after_real_submit) fail_next=true;
     }
 }
@@ -172,6 +174,157 @@ void frame_sampling(const std::vector<Target>& targets) {
     observed_chain = nullptr;
 }
 
+void pending_reload(const Target& a,const Target& b) {
+    next_frame();
+    Commands cmd;
+    auto native=record(cmd,a,Pass::depth,weights(a,0),false,false);
+    const auto& depth=lists.at(cmd.list.Get()).candidates.at(0);
+    assert(depth.weight && pending.at(depth.key).lock()==depth.weight);
+    const auto handle=equipment_selection(a.id.first);
+    assert(MHWI_ReloadEquipmentPreviewChecked(handle,a.id.second)==MHWI_PREVIEW_LOADED);
+    assert(pending.at(depth.key).lock()==depth.weight && !frame_records().count(a.id));
+    assert(fixture_resource(a.id).revision==depth.weight->revision+1);
+    // Synthesize the collision at the pairing boundary. These two stock models have different IBs.
+    auto collide=[&](Pass pass) {
+        return record_weight(depth.key,pass,b.id,b.model->vb.proof,frame_records().at(b.id),
+                             fixture_resource(b.id),size_t(b.g.index_base)*b.g.stride);
+    };
+    assert(!collide(Pass::color) && !pending.count(depth.key));
+    auto fresh=collide(Pass::depth);
+    assert(fresh && fresh->target==b.id && pending.at(depth.key).lock()==fresh);
+    assert(collide(Pass::color)==fresh && !pending.count(depth.key));
+    run_lists(cmd);
+    native.check();
+    assert(observed_targets.empty());
+    std::cout<<"PASS P2-03 A pending retained, B color consumed and rejected, B retry paired, A GPU native\n";
+}
+
+void late_observation(const std::vector<Target>& targets) {
+    const auto& a=targets[1];
+    const auto& b=targets[0];
+    const std::vector<std::vector<float>> latest{weights(b,.625f),weights(a,.875f)};
+    for (std::string_view mode : {"reload","VB","IB","duplicate","rewear"}) {
+        write({a},{weights(a,.5f)});
+        write({b},{weights(b,.25f)});
+        next_frame();
+        const auto wear=frame_records().at(a.id).wear;
+        write(targets,latest);
+        batch(targets,{weights(b,.25f),weights(a,.5f)},0,mode=="duplicate" ? 2 : 1);
+        Commands cmd;
+        auto applied=forward(cmd,a,.5f);
+        before_feedback=[&] {
+            if (mode=="rewear") {
+                {
+                    std::lock_guard lock(state_mutex);
+                    const auto& slot=equipment_catalogue(a.id.first);
+                    SlotChange next{slot.snapshot,slot.records};
+                    revoke_wear(a.id.first);
+                    publish_wear(a.id.first,next,prepare_wear(a.id.first,wear+1,next));
+                }
+                // Even a new group at the same coordinates must not accept the late observation.
+                write(targets,latest);
+            } else {
+                assert(MHWI_ReloadEquipmentPreviewChecked(equipment_selection(a.id.first),a.id.second)==MHWI_PREVIEW_LOADED);
+            }
+            std::lock_guard lock(state_mutex);
+            assert(!frame_records().count(a.id) && observed_targets.count(a.id)==size_t(mode=="duplicate"));
+            // Model the generation change only. Real VB/IB copies are covered separately.
+            if (mode=="VB") ++a.model->vb.proof->generation;
+            if (mode=="IB") ++a.model->ib.proof->generation;
+        };
+        run_lists(cmd);
+        before_feedback={};
+        applied.check();
+        const auto& proof=observed_targets.at(a.id);
+        assert(proof.wear==wear && (equipment_catalogue(a.id.first).generation!=wear)==(mode=="rewear"));
+        assert(proof.mesh[0].current()==(mode!="VB") && proof.mesh[1].current()==(mode!="IB"));
+        assert(ambiguous_targets.count(a.id)==size_t(mode=="duplicate"));
+        next_frame();
+        const bool ready=mode=="reload";
+        const auto& left=frame_records().at(a.id);
+        const auto& right=frame_records().at(b.id);
+        assert(left.requested && right.requested && left.weights[0]==(ready ? .875f : 0.f));
+        assert(right.weights[0]==(ready ? .625f : .25f) && equipment_weights.groups().size()==(ready ? 0u : 2u));
+        std::cout<<"PASS late "<<mode<<" submitted=.5 samples="<<left.weights[0]<<","<<right.weights[0]
+                 <<" groups="<<equipment_weights.groups().size()<<"\n";
+        batch(targets,{right.weights,left.weights},0,2);
+        next_frame();
+        assert(equipment_weights.groups().empty() && frame_records().at(a.id).weights==latest[1] &&
+               frame_records().at(b.id).weights==latest[0]);
+    }
+}
+
+void resubmit_reload(const Target& a) {
+    Commands cmd;
+    auto result=forward(cmd,a,.875f);
+    const unsigned slot=*lists.at(cmd.list.Get()).candidates.front().weight->slot;
+    const auto before=fence_value;
+    run_lists(cmd);
+    result.check();
+    assert(fence_value==before+1 && !can_lease(slot,fence->GetCompletedValue()));
+    assert(MHWI_ReloadEquipmentPreviewChecked(equipment_selection(a.id.first),a.id.second)==MHWI_PREVIEW_LOADED);
+    result.expected=weights(a,0);
+    run_lists(cmd,false);
+    result.check();
+    assert(fence_value==before+2 && !can_lease(slot,fence->GetCompletedValue()));
+    next_frame();
+    assert(frame_records().at(a.id).weights[0]==.875f);
+    ComPtr<ID3D12Fence> block;
+    assert(SUCCEEDED(device->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&block))));
+    assert(SUCCEEDED(queue->Wait(block.Get(),1)));
+    tracked_forwards=0;
+    submit(queue.Get(),1,&tracked_list);
+    assert(tracked_forwards==1 && fence_value==before+3 && observed_targets.empty());
+    ComPtr<ID3D12CommandAllocator> fresh;
+    assert(SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&fresh))));
+    assert(SUCCEEDED(reset(cmd.list.Get(),fresh.Get(),nullptr)) && SUCCEEDED(cmd.list->Close()));
+    // A lower retirement value must never roll back the last submission.
+    shape_slots.submitted(slot,before+2);
+    assert(fence->GetCompletedValue()==before+2 && !can_lease(slot,before+2));
+    assert(SUCCEEDED(block->Signal(1)) && SUCCEEDED(fence->SetEventOnCompletion(before+3,nullptr)));
+    result.check();
+    assert(can_lease(slot,before+3));
+    std::cout<<"PASS old list GPU=.875,0,0 retire="<<before+1<<","<<before+2<<","<<before+3
+             <<" blocked by recording then fence, reusable after both\n";
+}
+
+// Only this isolated WARP process intercepts Signal. Leave a separate drain fence usable.
+using QueueSignal=Method<14,HRESULT,Queue,ID3D12Fence*,UINT64>;
+HRESULT STDMETHODCALLTYPE fail_retirement(Queue* q, ID3D12Fence* done, UINT64 value) {
+    return done==fence.Get() ? E_FAIL : QueueSignal::original(q)(q,done,value);
+}
+void submission_interleavings(const std::vector<Target>& targets) {
+    const auto& a=targets[1];
+    pending_reload(a,targets[0]);
+    late_observation(targets);
+    resubmit_reload(a);
+    {
+        Commands cmd;
+        auto native=forward(cmd,a,0);
+        assert(lists.at(cmd.list.Get()).candidates.front().weight);
+        auto saved=controls;
+        for (auto& c : controls) c.last_submission=UINT64_MAX;
+        run_lists(cmd);
+        controls=saved;
+        native.check();
+        assert(observed_targets.empty() && runtime_ready.load());
+        std::cout<<"PASS unavailable controls GPU native, no observation\n";
+    }
+    Commands cmd;
+    auto result=forward(cmd,a,.875f);
+    const auto slot=*lists.at(cmd.list.Get()).candidates.front().weight->slot;
+    const auto before=fence_value;
+    assert(QueueSignal::install(queue.Get(),fail_retirement));
+    cmd.execute();
+    assert(replace(&QueueSignal::table(queue.Get())[14],reinterpret_cast<void*>(QueueSignal::original(queue.Get()))));
+    result.check();
+    assert(!runtime_ready.load() && !can_submit_weights && fence_value==before && observed_targets.empty());
+    assert(controls.front().last_submission==UINT64_MAX);
+    assert(SUCCEEDED(reset(cmd.list.Get(),cmd.allocator.Get(),nullptr)));
+    assert(!can_lease(slot,UINT64_MAX-1) && !shape_slots.acquire(UINT64_MAX));
+    std::cout<<"PASS failed retirement signal disables execution and pins control and geometry\n";
+}
+
 int main(int argc,char** argv) {
     assert(argc==5);
     setup_device(false);
@@ -278,6 +431,7 @@ int main(int argc,char** argv) {
     assert(model.vb.proof->ready() && !old.current());
     std::cout<<"PASS upload verification: payload="<<size_t(t.g.vertices)*12
              <<" operator new="<<actual_request<<" old proof invalid until subsequent upload\n";
-    Submit::originals.erase(Submit::table(queue.Get()));
     frame_sampling(targets);
+    submission_interleavings(targets);
+    Submit::originals.erase(Submit::table(queue.Get()));
 }

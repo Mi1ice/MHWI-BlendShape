@@ -292,7 +292,7 @@ const FrameRecords& frame_records() {
     assert(samples);
     return *samples;
 }
-void next_frame() { ++frame; sample_verified_draws(); }
+void next_frame() { advance_frame(); }
 void write(const std::vector<Target>& targets,const std::vector<std::vector<float>>& values) {
     std::vector<MHWI_EquipmentWrite> writes;
     for(size_t i=0;i<values.size();++i)
@@ -477,6 +477,44 @@ int main(int argc,char** argv) {
         stale.check();
     }
     std::cout<<"PASS equal-count changed geometry rejected, recorded view rejected after two uploads\n";
+    {
+        Commands commands;
+        auto& t=targets[0];
+        auto applied=record(commands,t,mhwi::EquipmentDrawPass::forward,single[0]);
+        assert(applied.copied_view);
+        // Repeat the draw directly without touching VB, IB or predication. Only redirect stream output.
+        auto* list=commands.list.Get();
+        const auto bytes=applied.attribute_offset;
+        Result follow{&t,zero[0],buffer(bytes,D3D12_HEAP_TYPE_DEFAULT,D3D12_RESOURCE_STATE_COPY_DEST),
+                      buffer(bytes,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST),bytes,false};
+        list->CopyBufferRegion(follow.stream.Get(),0,predicate_values.Get(),0,8);
+        D3D12_RESOURCE_BARRIER barrier{};
+        barrier.Transition={follow.stream.Get(),0,D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_STREAM_OUT};
+        list->ResourceBarrier(1,&barrier);
+        const auto address=follow.stream->GetGPUVirtualAddress();
+        const D3D12_STREAM_OUTPUT_BUFFER_VIEW out{address+8,bytes-8,address};
+        list->SOSetTargets(0,1,&out);
+        list->DrawIndexedInstanced(t.g.indices,1,t.g.first_index,0,0);
+        barrier.Transition={follow.stream.Get(),0,D3D12_RESOURCE_STATE_STREAM_OUT,D3D12_RESOURCE_STATE_COPY_SOURCE};
+        list->ResourceBarrier(1,&barrier);
+        list->CopyBufferRegion(follow.readback.Get(),0,follow.stream.Get(),0,bytes);
+        commands.execute();
+        applied.check();
+        follow.check(arm.raw.data()+arm.vb_offset+t.g.vertex_data_offset_bytes);
+        std::cout<<"PASS instrumented draw followed by byte-exact native draw without rebinding\n";
+    }
+    {
+        Commands commands;
+        auto stale=record(commands,targets[0],mhwi::EquipmentDrawPass::forward,zero[0],false,false);
+        const auto& candidate=lists.at(commands.list.Get()).candidates.back();
+        assert(candidate.weight && candidate.mesh[0].current() && candidate.mesh[1].current());
+        arm.ib.upload(arm.raw.data()+arm.ib_offset,targets[0].g.ib_bytes);
+        assert(candidate.mesh[0].current() && !candidate.mesh[1].current());
+        commands.execute();
+        stale.check();
+        batch(targets,single,0,2);
+        std::cout<<"PASS identical IB reupload rejects old recording, fresh pair restored\n";
+    }
     for(size_t i=2;i<targets.size();++i) fixed[i][0]=float(i+1)*.1f;
     write(targets,fixed);
     next_frame();

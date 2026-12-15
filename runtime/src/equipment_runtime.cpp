@@ -158,7 +158,7 @@ bool can_submit_weights = false;
 bool predicates_ready = false;
 ComPtr<Queue> target_queue;
 ComPtr<Queue> last_signaling_queue;
-std::map<PairKey, std::weak_ptr<WeightPair>> pending;
+#include "equipment_pending.inc"
 
 struct Control {
     ComPtr<ID3D12CommandAllocator> allocator;
@@ -213,7 +213,6 @@ UINT64 predicate_offset(unsigned slot, mhwi::EquipmentDrawPass pass) {
     return (UINT64(slot) * 2 + (pass == mhwi::EquipmentDrawPass::color ? 1 : 0)) * sizeof(UINT64);
 }
 
-mhwi::equipment::EquippedSlotCatalogue catalogue;
 #include "equipped_meshes.inc"
 std::atomic<bool> equipment_reader_ready{false};
 void refresh_equipment(); // Caller holds state_mutex.
@@ -649,6 +648,11 @@ bool find_visible_draws(const std::vector<Candidate>& candidates, std::size_t fi
     return matches == 2 && second > first;
 }
 
+void clear_submitted_pair(const Candidate& candidate) {
+    const auto found = pending.find(candidate.key);
+    if (found != pending.end() && found->second.lock() == candidate.weight) pending.erase(found);
+}
+
 bool lost_observations = false; // Protected by state_mutex.
 void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const* command_lists) {
     const auto next = Submit::original(queue);
@@ -701,14 +705,12 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
 
         references = std::any_of(batch.begin(), batch.end(), [](const auto& c) { return !!c.weight; });
         if (references) refresh_equipment();
-        const auto player = catalogue.snapshot.player;
         for (std::size_t i = 0; i < batch.size(); ++i) {
             std::size_t color = 0;
             if (!find_visible_draws(batch, i, color)) continue;
             pairs.emplace_back(i, color);
             const auto& weight = batch[i].weight;
-            const auto owner = weight && weight->part ? attachments[weight->part - 1].snapshot.owner : player;
-            if (weight && !draw_belongs_to(std::get<2>(batch[i].key), owner)) continue;
+            if (weight && !draw_belongs_to(std::get<2>(batch[i].key), equipment_owner(weight->part))) continue;
             // A wear can change between recording and submission. Only current
             // pairs participate in ambiguity checks and atomic group availability.
             if (!weight || weight->sampled_frame != frame) continue;
@@ -756,8 +758,7 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
                 const auto& lease = c.weight->slot;
                 fallback_leases[*lease] = lease;
                 references = true;
-                const auto found = pending.find(c.key);
-                if (found != pending.end() && found->second.lock() == c.weight) pending.erase(found);
+                clear_submitted_pair(c);
             }
             for (const auto& copy : it->second.mesh_uploads) {
                 copy.proof->completion.Reset();
@@ -854,8 +855,7 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
         for (const auto& candidate : batch) {
             const auto& weight = candidate.weight;
             if (!weight) continue;
-            const auto found = pending.find(candidate.key);
-            if (found != pending.end() && found->second.lock() == weight) pending.erase(found);
+            clear_submitted_pair(candidate);
             shape_slots.submitted(*weight->slot, retire);
         }
         if (!control && enabled[0]) log("fallback reason=control_list_unavailable\n");
@@ -905,41 +905,41 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
     }
 }
 
-void sample_verified_draws() {
+TargetSet verified_targets() {
     TargetSet observed;
     for (const auto& [target, proof] : observed_targets)
         if (!ambiguous_targets.count(target) && equipment_catalogue(target.first).generation == proof.wear &&
             proof.mesh[0].current() && proof.mesh[1].current()) observed.insert(target);
-    equipment_weights.sample(frame, observed);
+    return observed;
+}
+
+void finish_frame() noexcept {
     observed_targets.clear();
     ambiguous_targets.clear();
     pending.clear();
 }
 
-HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT flags) {
-    if (chain == observed_chain && !(flags & DXGI_PRESENT_TEST)) {
-        std::lock_guard submit_lock(submission_mutex);
-        std::lock_guard lock(state_mutex);
-        ++frame;
-        lost_observations = false;
-        refresh_equipment();
-        try {
-            sample_verified_draws();
-        } catch (const std::bad_alloc&) {
-            equipment_weights.discard_frame();
-            observed_targets.clear();
-            ambiguous_targets.clear();
-            pending.clear();
-            log_author("frame sample", "current wear", "allocation unavailable");
-        }
-        for (auto entry = pending.begin(); entry != pending.end();) {
-            if (entry->second.expired()) entry = pending.erase(entry);
-            else ++entry;
-        }
-        if (frame_candidates || frame == 1)
-            log("present frame=%llu candidates=%u pairs=%u\n", frame, frame_candidates, frame_pairs);
-        frame_candidates = frame_pairs = 0;
+// The submission lock keeps this boundary outside the unlocked queue window.
+void advance_frame() {
+    std::lock_guard submit_lock(submission_mutex);
+    std::lock_guard lock(state_mutex);
+    ++frame;
+    lost_observations = false;
+    refresh_equipment();
+    try {
+        equipment_weights.sample(frame, verified_targets());
+    } catch (const std::bad_alloc&) {
+        equipment_weights.discard_frame();
+        log_author("frame sample", "current wear", "allocation unavailable");
     }
+    finish_frame();
+    if (frame_candidates || frame == 1)
+        log("present frame=%llu candidates=%u pairs=%u\n", frame, frame_candidates, frame_pairs);
+    frame_candidates = frame_pairs = 0;
+}
+
+HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT flags) {
+    if (chain == observed_chain && !(flags & DXGI_PRESENT_TEST)) advance_frame();
     const auto result = Present::original(chain)(chain, interval, flags);
     if (chain == observed_chain && (result == DXGI_ERROR_DEVICE_REMOVED || result == DXGI_ERROR_DEVICE_RESET)) {
         {
@@ -1348,6 +1348,7 @@ DWORD WINAPI observe_existing_device(void*) try {
 }
 }
 
+#include "equipment_coordination.inc"
 #include "equipment_api.inc"
 
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID process_exit) {

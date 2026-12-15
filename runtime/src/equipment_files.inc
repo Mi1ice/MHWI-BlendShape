@@ -3,6 +3,14 @@ namespace {
 using mhwi::equipment::EquipmentFileError;
 mhwi::equipment::FileErrors file_errors; // Published once, before equipment_reader_ready.
 
+uint32_t mesh_data_status(unsigned part, uint32_t mesh, uint32_t key_count) {
+    if (key_count) return MHWI_DATA_LOADED;
+    const auto& slot = equipment_catalogue(part);
+    if (installed_equipment.find(slot, mesh, part)) return MHWI_DATA_BASE_MISMATCH;
+    const auto path = mhwi::equipment::model_path(slot.snapshot);
+    return mhwi::equipment::missing_mesh_status(file_errors, {path, mesh});
+}
+
 void register_equipment_file(const std::filesystem::path& file, mhwi::equipment::Submesh& target,
                              const mhwi::equipment::TargetId& id, mhwi::author::Charge& charge,
                              mhwi::author::Charge& registration) {

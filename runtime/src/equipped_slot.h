@@ -91,6 +91,8 @@ struct EquippedSlotCatalogue {
     uint64_t generation{}, reloads{};
     std::vector<unsigned> records;
 
+    void advance_selection() noexcept { ++reloads; }
+
     void publish(SlotChange& next) noexcept {
         snapshot = next.snapshot;
         records.swap(next.records);

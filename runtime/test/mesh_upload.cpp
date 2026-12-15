@@ -2,6 +2,7 @@
 #include "../src/vertex_cbv_bindings.h"
 
 #include <cassert>
+#include <cstdio>
 #include <fstream>
 
 using Microsoft::WRL::ComPtr;
@@ -94,4 +95,14 @@ int main(int argc, char** argv) {
     assert(first_draw.current() && second_draw.current());
     ++first->proof->generation;
     assert(!first_draw.current() && second_draw.current());
+    const mhwi::MeshBinding replacement{first->proof, first->proof->generation};
+    ComPtr<ID3D12Fence> uploading;
+    assert(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&uploading))));
+    first->proof->completion = uploading;
+    assert(!replacement.current() && second_draw.current());
+    assert(SUCCEEDED(uploading->Signal(1)));
+    assert(replacement.current() && !first_draw.current() && second_draw.current());
+    first->proof->completion.Reset();
+    assert(!replacement.current() && second_draw.current());
+    std::puts("PASS upload replacement requires matching generation and completion");
 }

@@ -17,12 +17,14 @@ namespace {
 std::atomic<bool> equipment_reader_ready{true}, runtime_ready{true};
 #include "../src/equipped_meshes.inc"
 std::mutex state_mutex;
-mhwi::equipment::EquippedSlotCatalogue catalogue;
 struct Pair { unsigned part; };
-std::map<unsigned, std::weak_ptr<Pair>> pending;
+using PairKey = unsigned;
+using WeightPair = Pair;
+#include "../src/equipment_pending.inc"
 }
 #include "../src/equipment_files.inc"
 #include "load_fixture_file.h"
+#include "../src/equipment_coordination.inc"
 #include "../src/equipment_api.inc"
 
 namespace {

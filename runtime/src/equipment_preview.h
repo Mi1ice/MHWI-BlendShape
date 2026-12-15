@@ -13,6 +13,11 @@ struct Preview {
     Submesh data;
     size_t record_draw{};
     uint64_t revision{};
+
+    bool matches_reload(const Submesh& target, unsigned mesh) const {
+        return target.model == data.model && target.slot == data.slot && target.lod0 == mesh &&
+               same_geometry(target.geometry, data.geometry);
+    }
 };
 
 using TargetView = std::pair<std::string_view, unsigned>;
