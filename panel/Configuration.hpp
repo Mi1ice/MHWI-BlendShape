@@ -144,8 +144,7 @@ public:
         auto established = slot.established;
         for (const auto& [key, value] : next.manual)
             if (!slot.value.equipment.manual.contains(key)) established.insert(key);
-        const bool refresh = slot.value.equipment.hideFaceHair != next.hideFaceHair ||
-            slot.value.equipment.bindings != next.bindings;
+        const bool refresh = slot.value.equipment.bindings != next.bindings;
         const auto result = commit(id.file, slot, {std::move(next)}, final ? now : now + mergeMs, execute);
         if (result == Error::None) {
             slot.established = std::move(established);
@@ -221,11 +220,13 @@ public:
         if (!refresh()) return;
         struct Read { Identity id; Document value; Error error; };
         std::vector<Read> reads;
+        bool decoded = false;
         for (auto& slot : slots) {
             if (!slot.present || slot.read.due > now) continue;
             const auto& file = slot.id.file;
             const auto it = pending.find(file);
             if (it != pending.end()) {
+                decoded = true;
                 slot.read.finish(decode(file, it->second.bytes, slot.value), now);
                 slot.value.original = it->second.original;
                 continue;
@@ -234,7 +235,7 @@ public:
             read.id = slot.id;
             read.error = files.load(file, read.value);
         }
-        if (reads.empty() || !refresh()) return;
+        if ((reads.empty() && !decoded) || !refresh()) return;
         for (auto& read : reads) {
             auto& slot = slots[read.id.file.part];
             if (!slot.present || slot.id != read.id) continue;
@@ -245,7 +246,8 @@ public:
             if (slot.present && slot.read.due <= now) rescan = true;
     }
 
-    void recheck(decltype(&MHWI_GetCharacterSnapshot) snapshotFn) {
+    template<class Snapshot>
+    void recheck(Snapshot snapshotFn) {
         MHWI_CharacterSnapshot live{};
         if (!snapshotFn(&live) || !live.target_id || !live.player_address) {
             selection.reset();

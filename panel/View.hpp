@@ -2,6 +2,7 @@
 #include "Style.hpp"
 #include "preview.h"
 #include "Manual.hpp"
+#include "FaceHair.hpp"
 #include "ExpressionView.hpp"
 #include <imgui_internal.h>
 #include <cmath>
@@ -26,6 +27,23 @@ struct View {
     MHWI_EquipmentInfo info{};
     uint64_t wear{}, targetId{};
     cfg::Configuration configuration; // Worker only, including while the GUI lock is released.
+    visibility::Filter filter;
+    struct VisibilityRow {
+        cfg::Identity id;
+        bool ready{}, hide{}, saved{}, pending{};
+        cfg::Error error{};
+
+        ImGuiID controlId() const {
+            // A press must not follow the slot to a different model or wear.
+            const uint64_t identity[]{id.file.part, id.target, id.wear, id.generation};
+            return ImHashData(identity, sizeof(identity), ImGui::GetID(id.file.model.c_str()));
+        }
+    };
+    std::array<VisibilityRow, MHWI_EQUIPMENT_SLOTS> visibilityRows{};
+    visibility::Status installation{};
+    visibility::Clock::time_point authorizedUntil{};
+    uint64_t authorizationRevision{};
+    cfg::Error visibilityError{};
     size_t unsaved{};
     std::optional<cfg::File> failedSave;
     std::vector<uint32_t> counts;
@@ -81,11 +99,39 @@ struct View {
     }
 
     bool recheck{};
+    bool snapshot(MHWI_CharacterSnapshot* live) {
+        const bool ok = preview.api.snapshot(live) != 0;
+        filter.observe(ok ? live : nullptr, visibility::Clock::now(), configuration);
+        return ok;
+    }
+
+    template<class Storage, class Hooks>
+    void discover(Storage& files, Hooks& hooks) {
+        auto read = [this](auto* out) { return snapshot(out); };
+        filter.maintain(hooks, false);
+        configuration.discover(files, GetTickCount64(), read, [](const auto&) {});
+        if (filter.status == visibility::Status::Pending && visibility::requests(configuration).requested()) {
+            filter.maintain(hooks, true);
+            configuration.recheck(read);
+        }
+    }
+
+    DWORD delay(bool active) const {
+        auto wait = configuration.delay(GetTickCount64(), active, expressions.session->NextRestore());
+        using namespace visibility;
+        if (filter.disabled || (filter.status != Status::Ready && filter.status != Status::Pending)) return wait;
+        if (!requests(configuration).requested()) return (std::min)(wait, discoveryMs);
+        if (filter.status == Status::Pending) return 0;
+        const auto left = filter.checked + std::chrono::milliseconds(renewalMs) - Clock::now();
+        if (left <= Clock::duration::zero()) return 0;
+        return (std::min)(wait, static_cast<DWORD>(std::chrono::ceil<std::chrono::milliseconds>(left).count()));
+    }
+
     bool current(const cfg::Identity& id) {
         recheck = true;
         MHWI_CharacterSnapshot live{};
         const auto slot = id.file.part;
-        return preview.api.snapshot(&live) && live.player_address && live.target_id == id.target &&
+        return snapshot(&live) && live.player_address && live.target_id == id.target &&
             live.wear[slot] == id.wear && live.equipment[slot].generation == id.generation &&
             live.equipment[slot].model_path == id.file.model;
     }
@@ -184,6 +230,36 @@ struct View {
         });
     }
 
+    void hideFaceHair(cfg::Identity id, bool hide) {
+        expressions.post([this, id, hide](Expressions::Lock& lock) {
+            const auto* slot = configuration.current(id.file.part);
+            if (!slot || slot->id != id || !slot->ready()) {
+                visibilityError = cfg::Error::Stale;
+                return;
+            }
+            if (slot->value.equipment.hideFaceHair == hide) {
+                visibilityError = cfg::Error::None;
+                return;
+            }
+            lock.unlock();
+            auto next = slot->value.equipment;
+            next.hideFaceHair = hide;
+            const auto result = configuration.edit(id, std::move(next), GetTickCount64(), true, [&] {
+                std::scoped_lock guard(*lock.mutex());
+                return current(id) ? cfg::Error::None : cfg::Error::Stale;
+            });
+            // Revoke before waiting for the GUI or the next snapshot. A sibling
+            // keeps only its previously verified lifetime.
+            if (result == cfg::Error::None && !hide) {
+                auto retained = filter.published;
+                retained.wear[id.file.part] = 0;
+                filter.publish(retained);
+            }
+            lock.lock();
+            visibilityError = result;
+        });
+    }
+
     void binding(cfg::Identity id, cfg::Key key, cfg::Rule rule, bool select) {
         const mapping::Target target{id.file.part, key.first, id.file.model, key.second};
         const auto revision = expressions.session->Revision(target);
@@ -253,12 +329,15 @@ struct View {
         Manual manual{api, session, available};
         auto sync = [&] {
             if (recheck) {
-                configuration.recheck(api.snapshot);
+                configuration.recheck([this](auto* out) { return snapshot(out); });
                 recheck = false;
             }
+            if (available) filter.renew(configuration);
+            else filter.publish({});
             expressions.enabled = configuration.automatic();
             session->Enable(available && expressions.enabled);
             configuration.apply(manual, GetTickCount64());
+            if (!configuration.snapshot()) filter.publish({});
         };
         sync();
         if (available) expressions.drain(lock, sync);
@@ -267,6 +346,21 @@ struct View {
         const bool active = expressions.update(capture, sample, GetTickCount64());
         if (available && refresh) refreshPreview();
         configurationError = configuration.diagnostic();
+        installation = filter.status;
+        authorizedUntil = filter.published.until;
+        authorizationRevision = filter.revision.load();
+        for (uint32_t i = 0; i < visibilityRows.size(); ++i) {
+            auto& row = visibilityRows[i];
+            const auto* slot = configuration.current(i);
+            if (!slot) { row = {}; continue; }
+            if (row.id != slot->id) row.id = slot->id;
+            row.ready = slot->ready();
+            row.hide = row.ready && slot->value.equipment.hideFaceHair;
+            const auto it = configuration.unsaved().find(row.id.file);
+            row.pending = it != configuration.unsaved().end();
+            row.saved = row.ready && !row.pending && slot->value.original.has_value();
+            row.error = row.pending ? it->second.write.error : slot->read.error;
+        }
         unsaved = configuration.unsaved().size();
         failedSave.reset();
         for (const auto& [file, item] : configuration.unsaved()) {
@@ -408,8 +502,50 @@ struct View {
             expressionPage(*this);
             ImGui::EndTabItem();
         }
+        if (ImGui::BeginTabItem("脸发显隐")) {
+            visibilityPage();
+            ImGui::EndTabItem();
+        }
         ImGui::EndTabBar();
         if ((refresh || expressions.enumerate) && expressions.wake) SetEvent(expressions.wake);
+    }
+
+    void visibilityPage() {
+        using visibility::Status;
+        bool any{}, requested{};
+        for (const auto& row : visibilityRows) {
+            any |= row.id.wear != 0;
+            requested |= row.hide;
+        }
+        ImGui::Text("合并请求：%s    当前授权：%s", requested ? "隐藏" : "无",
+                    !filter.disabled && authorizationRevision == filter.revision &&
+                    visibility::Clock::now() < authorizedUntil ? "有效" : "无");
+        switch (installation) {
+        case Status::Pending: ui::Line("首次请求时安装显隐。", ui::Tone::Muted); break;
+        case Status::Ready: ui::Line("显隐已安装。授权不代表实际画面。"); break;
+        case Status::Legacy: ui::Line("检测到旧版 FaceHairToggle.dll，请退出游戏并移至加载目录外。", ui::Tone::Warning); break;
+        case Status::Unsupported: ui::Line("当前游戏版本不支持显隐。", ui::Tone::Warning); break;
+        case Status::Conflict: ui::Line("绘制入口冲突，内置显隐已停用。", ui::Tone::Warning); break;
+        case Status::Failed: ui::Line("安装失败，内置显隐已停用。", ui::Tone::Warning); break;
+        case Status::Unsafe: ui::Line("入口或保护未能安全恢复，已驻留透传。请重启游戏。", ui::Tone::Warning); break;
+        }
+        if (visibilityError != cfg::Error::None) ui::Line(cfg::message(visibilityError), ui::Tone::Warning);
+        if (!any) ui::Line("没有有效穿戴。", ui::Tone::Muted);
+        for (const auto& row : visibilityRows) {
+            if (!row.id.wear) continue;
+            ImGui::PushOverrideID(row.controlId());
+            ImGui::SeparatorText(equipmentParts[row.id.file.part]);
+            ImGui::TextWrapped("%s", row.id.file.model.c_str());
+            bool hide = row.hide;
+            ImGui::BeginDisabled(!row.ready);
+            if (ImGui::Checkbox("隐藏基础脸、头发和眼部反光", &hide)) hideFaceHair(row.id, hide);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", !row.ready ? "配置不可用" : row.pending ? "未保存" :
+                                row.saved ? "已保存" : "默认值");
+            if (row.error != cfg::Error::None) ui::Line(cfg::message(row.error), ui::Tone::Warning);
+            ImGui::PopID();
+        }
     }
 
     void equipment() {

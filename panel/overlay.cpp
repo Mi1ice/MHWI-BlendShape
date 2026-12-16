@@ -10,6 +10,7 @@
 #include "Input.hpp"
 #include "QueueDiscovery.hpp"
 #include "View.hpp"
+#include "FaceHairHooks.hpp"
 #include "Configuration.hpp"
 #include "PanelLayout.hpp"
 #include "../facial_expression/native/FacePoseCapture.hpp"
@@ -116,9 +117,14 @@ struct Renderer {
 };
 // The swapchain owns its creation-queue reference, including when the panel is hidden.
 constexpr GUID panelQueueTag{0xb958d735,0x9927,0x4f2c,{0xa0,0x9f,0xc9,0x3a,0xb4,0x70,0x34,0x7d}};
+template<visibility::Part part>
+void DrawPart(uintptr_t unit, void* context);
+
 struct State {
     Input input;Renderer renderer{input};std::array<safetyhook::InlineHook,9> hooks;QueueDiscovery discovery;
     native::FacePoseCapture capture;
+    const visibility::Hooks faceHair{reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)),
+        {DrawPart<visibility::Face>, DrawPart<visibility::Hair>, DrawPart<visibility::Lens>}};
     native::PoseUpdate sample{};
     std::atomic<IDXGISwapChain*> active=nullptr;ComPtr<ID3D12CommandQueue> queue;
     std::atomic_uintptr_t queueAddress=0;
@@ -126,6 +132,7 @@ struct State {
     std::atomic<const char*> error="none";std::atomic_bool resizing=false;
     std::atomic_uint64_t presents=0,drawn=0,busy=0,resizes=0;
     void Disable(const char* reason) {
+        renderer.view.filter.disabled = true;
         error=reason;input.available=false;input.RequestClose();
         if (renderer.view.expressions.wake) SetEvent(renderer.view.expressions.wake);
     }
@@ -250,6 +257,14 @@ bool Install(HINSTANCE module){
     for(auto& hook:state->hooks)if(!hook.enable())return false;
     state->input.available=true;return true;
 }
+template<visibility::Part part>
+void DrawPart(uintptr_t unit, void* context) {
+    const auto& hooks = state->faceHair;
+    state->renderer.view.filter.draw(
+        [&](auto player) { return visibility::owns(hooks.game, player, part, unit) && hooks.matches(true); },
+        [&] { reinterpret_cast<visibility::Draw>(hooks.game + visibility::entries[part].draw)(unit, context); });
+}
+
 void RunExpressions(const std::filesystem::path& game) {
     panel::config::Files files{game};
     auto& view = state->renderer.view;
@@ -270,13 +285,13 @@ void RunExpressions(const std::filesystem::path& game) {
             }
         }
         configuration.flush(files, GetTickCount64());
-        configuration.discover(files, GetTickCount64(), view.preview.api.snapshot, [](const auto&) {});
+        view.discover(files, state->faceHair);
         {
             Expressions::Lock lock(state->input.gui);
             const bool available = state->input.available.load();
             const bool active = view.update(lock, state->capture, state->sample, available);
             if (!available && !expressions.session->HasControl()) return;
-            delay = configuration.delay(GetTickCount64(), active, expressions.session->NextRestore());
+            delay = view.delay(active);
             const bool eligible = expressions.session->Last().status.has_value();
             install = expressions.installation == Installation::Pending && eligible;
             if (expressions.installation == Installation::CreateFailed)
@@ -293,6 +308,7 @@ void RunExpressions(const std::filesystem::path& game) {
             delay = 0;
         }
     }
+    state->Disable("worker_wait_failed");
 }
 DWORD WINAPI Worker(void* value){
     HMODULE pinned=nullptr;if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN|GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,reinterpret_cast<LPCWSTR>(&Worker),&pinned))return 1;

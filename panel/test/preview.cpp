@@ -473,6 +473,7 @@ static void checkManual(const cfg::fs::path& root, const panel::EquipmentApi& ap
 }
 
 #include "automatic.hpp"
+#include "visibility.hpp"
 
 static void checkWeightScrolling() {
     morphgui::View view;
@@ -1169,4 +1170,5 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("PASS T05/T06 controlled and restoring deferred, migrated 0.61 survives failed query, only missing key reapplied, retained/rejected/local reload and stale edit, JSON isolated");
     checkManual(dir / "manual", preview.api);
     checkAutomatic(dir / "automatic", preview.api, sample, fixture);
+    visibility_test::check(dir / "visibility", preview.api, sample);
 }
