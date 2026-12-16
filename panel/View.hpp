@@ -33,6 +33,8 @@ struct View {
     bool refresh{};
     uint32_t part = MHWI_BODY, mesh = panel::allMeshes;
     bool connected = false;
+    bool incompatible{}, reloaded{};
+    std::string configurationError;
     const char* notice = "";
     ui::Tone tone = ui::Tone::Muted;
     uint64_t noticeHandle = 0;
@@ -180,10 +182,11 @@ struct View {
 
     void draw() {
         if (!connected) {
-            if (expressions.wake) SetEvent(expressions.wake);
-            ui::Line("等待装备形态键运行时。", ui::Tone::Warning);
+            ui::Line(incompatible ? "缺少必要接口，请更新 MHWI-BlendShape Runtime。" :
+                     "等待装备形态键运行时。", ui::Tone::Warning);
             return;
         }
+        if (!configurationError.empty()) ui::Line(configurationError.c_str(), ui::Tone::Warning);
         if (!ImGui::BeginTabBar("panel-tabs")) return;
         if (ImGui::BeginTabItem("装备形态键")) {
             refresh = true;
@@ -243,6 +246,7 @@ struct View {
         if (ImGui::Button("重载当前子网格")) {
             expressions.post([this, handle = preview.handle, ordinal = mesh, slot = part] {
                 const int result = preview.api.reload(handle, ordinal);
+                reloaded = reloaded || result == MHWI_PREVIEW_LOADED;
                 MHWI_EquipmentInfo current{};
                 if (slot != part || ordinal != mesh || !preview.api.at(slot, &current)) return;
                 message(reloadMessage(result), result == MHWI_PREVIEW_LOADED ? ui::Tone::Success : ui::Tone::Warning,

@@ -2,7 +2,9 @@
 
 这是用于公开 API 验证的可选测试工具，也是 `MHWI-BlendShape.dll` 的独立调用方，适用于 MHWI Steam Build 15539686、D3D12 与 Stracker’s Loader。
 
-自动表情需要提供 `MHWI_GetCharacterSnapshot` 的配套 Runtime。旧 Runtime 仍可用于手动操作。旧 Panel 缺少跨角色来源复核，请配套更新后使用自动表情。
+请配套更新 Runtime 和 Panel。Panel 启动后即在后台检查五槽穿戴，等待尚未加载的 Runtime。缺少 `MHWI_GetCharacterSnapshot` 等必要接口时提示更新，手动和自动操作均不可用。角色快照暂时失败时等待恢复。
+
+后台会尝试读取模型同目录同基名的装备 JSON 和独立偏好 `nativePC/plugins/MHWI-BlendShape-Panel.json`。读取异常时提示错误并隔离该配置。当前两页仍按下文的会话行为运行，配置尚未接入实际调权、自动表情或显隐。
 
 ## 安装和预览
 
@@ -37,13 +39,13 @@
 
 ## 构建和回归
 
-在 VS x64 开发者 PowerShell 中运行以下命令。`$deps` 是第三方依赖的父目录。在该目录中准备 Dear ImGui 的 `imgui-v1.93.0`（含 Win32、DX12 后端）和 SafetyHook 的 `safetyhook-local-v0.7.0`（含 SafetyHook、Zydis 合并源码及许可证）。
+在 VS x64 开发者 PowerShell 中运行以下命令。`$deps` 是第三方依赖的父目录。在该目录中准备 Dear ImGui 的 `imgui-v1.93.0`（含 Win32、DX12 后端）和 SafetyHook 的 `safetyhook-local-v0.7.0`（含 SafetyHook、Zydis 合并源码及许可证）。另将 [nlohmann/json v3.12.0](https://github.com/nlohmann/json/tree/v3.12.0) 的 `single_include/nlohmann/json.hpp` 和 `LICENSE.MIT` 放入 `$deps/json-3.12.0/`，构建脚本会核对两者的 SHA-256。
 
 ```powershell
 ./panel/build.ps1 -Dependencies $deps
 ```
 
-默认输出到 `build/panel/`，包含 DLL 与第三方许可证。构建器会执行手动预览和自动表情离线回归，核对跨调用方读回、重载、过期选择、ImGui 开关与直接绑定、换装后自动接管、多目标接管、手动互斥及恢复重试。
+默认输出到 `build/panel/`，包含 DLL 与第三方许可证。构建器还会在新目录中运行配置存储和穿戴协调模拟测试，并执行手动预览和自动表情离线回归，核对跨调用方读回、重载、过期选择、ImGui 开关与直接绑定、换装后自动接管、多目标接管、手动互斥及恢复重试。
 
 ## 许可证与署名
 
@@ -51,4 +53,4 @@
 
 Copyright (c) 2026 Mi1ice
 
-面板包附有 Dear ImGui、内置字体、stb、SafetyHook、Zydis 和 Zycore 的第三方声明。
+面板包附有 Dear ImGui、内置字体、stb、nlohmann/json、SafetyHook、Zydis 和 Zycore 的第三方声明。

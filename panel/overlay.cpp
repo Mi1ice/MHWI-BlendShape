@@ -10,6 +10,7 @@
 #include "Input.hpp"
 #include "QueueDiscovery.hpp"
 #include "View.hpp"
+#include "Configuration.hpp"
 #include "PanelLayout.hpp"
 #include "../facial_expression/native/FacePoseCapture.hpp"
 #include <filesystem>
@@ -249,25 +250,37 @@ bool Install(HINSTANCE module){
     for(auto& hook:state->hooks)if(!hook.enable())return false;
     state->input.available=true;return true;
 }
-void RunExpressions() {
+void RunExpressions(const std::filesystem::path& game) {
+    panel::config::Files files{game};
+    panel::config::Configuration configuration;
     auto& view = state->renderer.view;
     auto& expressions = view.expressions;
     using Installation = Expressions::Installation;
-    DWORD delay = INFINITE;
+    DWORD delay = 0;
     while (WaitForSingleObject(expressions.wake, delay) != WAIT_FAILED) {
         bool install = false;
+        if (!view.connected) {
+            if (!state->input.available) return;
+            const auto module = GetModuleHandleW(L"MHWI-BlendShape.dll");
+            if (!view.preview.api.connect(module)) {
+                std::scoped_lock lock(state->input.gui);
+                view.incompatible = module != nullptr;
+                delay = panel::config::reconnectMs;
+                continue;
+            }
+        }
+        configuration.flush(files, GetTickCount64());
+        configuration.discover(files, GetTickCount64(), view.preview.api.snapshot, [](const auto&) {});
+        auto diagnostic = configuration.diagnostic();
         {
             std::scoped_lock lock(state->input.gui);
             const bool available = state->input.available.load();
-            if (!view.connected) {
-                if (!available) return;
-                view.connected = view.preview.api.connect(GetModuleHandleW(L"MHWI-BlendShape.dll"));
-                if (!view.connected) continue;
-            }
+            view.connected = true;
+            view.configurationError = std::move(diagnostic);
             const bool active = expressions.update(view.preview.api, state->capture, state->sample, available);
             if (available && view.refresh) view.refreshPreview();
             if (!available && !active) return;
-            delay = active ? 8 : INFINITE;
+            delay = std::exchange(view.reloaded, false) ? 0 : configuration.delay(GetTickCount64(), active);
             const bool eligible = expressions.session->Last().status.has_value();
             install = expressions.installation == Installation::Pending && eligible;
             if (expressions.installation == Installation::CreateFailed)
@@ -293,7 +306,7 @@ DWORD WINAPI Worker(void* value){
         auto& expressions = state->renderer.view.expressions;
         expressions.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!expressions.wake || !Install(static_cast<HINSTANCE>(value))) state->Disable("hook_install_failed");
-        else RunExpressions();
+        else RunExpressions(path.parent_path());
     } catch (...) {
         state->Disable("bootstrap_failed");
     }

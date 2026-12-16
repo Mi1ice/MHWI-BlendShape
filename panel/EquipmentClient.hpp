@@ -17,18 +17,17 @@ struct EquipmentApi {
     decltype(&MHWI_SetEquipmentKeys) write{};
     decltype(&MHWI_ReloadEquipmentPreviewChecked) reload{};
 
-    template<class F>
-    static bool resolve(HMODULE module, F& function, const char* symbol) {
-        auto address = GetProcAddress(module, symbol);
-        static_assert(sizeof(address) == sizeof(function));
-        std::memcpy(&function, &address, sizeof(function));
-        return function != nullptr;
-    }
-
-    bool connect(HMODULE module) {
+    bool connect(HMODULE module, decltype(&GetProcAddress) lookup = GetProcAddress) {
+        *this = {};
         if (!module) return false;
-        resolve(module, snapshot, "MHWI_GetCharacterSnapshot"); // Optional for manual editing.
-        return resolve(module, at, "MHWI_EquipmentAt") &&
+        auto resolve = [lookup](HMODULE source, auto& function, const char* symbol) {
+            auto address = lookup(source, symbol);
+            static_assert(sizeof(address) == sizeof(function));
+            std::memcpy(&function, &address, sizeof(function));
+            return function != nullptr;
+        };
+        const bool complete = resolve(module, snapshot, "MHWI_GetCharacterSnapshot") &&
+            resolve(module, at, "MHWI_EquipmentAt") &&
             resolve(module, wear, "MHWI_EquipmentWear") &&
             resolve(module, mesh, "MHWI_EquipmentMesh") &&
             resolve(module, status, "MHWI_EquipmentMeshStatus") &&
@@ -36,6 +35,8 @@ struct EquipmentApi {
             resolve(module, weight, "MHWI_GetEquipmentKeyWeight") &&
             resolve(module, write, "MHWI_SetEquipmentKeys") &&
             resolve(module, reload, "MHWI_ReloadEquipmentPreviewChecked");
+        if (!complete) *this = {};
+        return complete;
     }
 };
 

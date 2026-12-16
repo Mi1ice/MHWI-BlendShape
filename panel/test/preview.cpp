@@ -132,7 +132,12 @@ int wmain(int argc, wchar_t** argv) {
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
     assert(MHWI_SetEquipmentKey(waist.generation, 1, 0, .6f));
     panel::Preview preview;
+    assert(!preview.api.connect(nullptr));
+    assert(!preview.api.at && !preview.api.snapshot);
     assert(preview.api.connect(GetModuleHandleW(nullptr)));
+    MHWI_CharacterSnapshot firstRound{};
+    assert(preview.api.snapshot(&firstRound) && firstRound.equipment[MHWI_WAIST].generation == waist.generation);
+    std::puts("PASS late Runtime connects and discovers wear before any window opens");
     assert(preview.select(waist, 1));
     assert(preview.keys.size() == 1 && preview.keys[0].name == "加宽");
     float weight{};
@@ -213,15 +218,12 @@ int wmain(int argc, wchar_t** argv) {
     std::puts("PASS default merged keys, exact names, search, mixed values and one grouped write");
     const m::Target lid{MHWI_WAIST, 1, model, "加宽"}, mouth{MHWI_WAIST, 0, model, "眉"};
     {
-        auto manual = preview.api;
-        manual.snapshot = nullptr;
-        morphgui::Expressions legacy;
-        legacy.update(manual, source, sample, true);
-        legacy.session->Bind({lid, m::Rule::BlinkLeft});
-        legacy.enable(true);
-        assert(!legacy.update(manual, source, sample, true) && !legacy.enabled && !source.calls);
-        assert(manual.wear(waist.generation));
-        std::puts("PASS missing snapshot disables automatic capture and preserves manual access");
+        auto legacy = preview.api;
+        assert(!legacy.connect(GetModuleHandleW(nullptr), [](HMODULE module, LPCSTR name) -> FARPROC {
+            return std::strcmp(name, "MHWI_GetCharacterSnapshot") ? GetProcAddress(module, name) : nullptr;
+        }));
+        assert(!legacy.snapshot && !legacy.at && !legacy.write && !legacy.wear && !source.calls);
+        std::puts("PASS missing snapshot requires Runtime update, no manual fallback");
     }
     auto& session = *state.session;
     state.post([&] {
