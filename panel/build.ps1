@@ -36,9 +36,9 @@ try {
     Copy-Item -LiteralPath "$json/LICENSE.MIT" -Destination "$out/LICENSE.nlohmann-json.txt" -Force
     Copy-Item -LiteralPath "$imgui/LICENSE.txt" -Destination "$out/LICENSE.ImGui.txt" -Force
     Copy-Item -LiteralPath "$hooks/LICENSE.SafetyHook","$hooks/LICENSE.Zydis" -Destination $out -Force
-    Invoke-Compiler @('/nologo','/utf-8','/std:c++latest','/Zc:char8_t-','/EHsc','/MT','/W4','/WX','/DNOMINMAX',"/I$imgui",
-                      "$PSScriptRoot/test/preview.cpp",'imgui.obj','imgui_draw.obj','imgui_tables.obj','imgui_widgets.obj',
-                      '/Fopreview-test.obj','/Fepreview-test.exe','/link','bcrypt.lib','user32.lib')
+    Invoke-Compiler @('/nologo','/utf-8','/std:c++latest','/Zc:char8_t-','/O2','/EHsc','/MT','/W4','/WX','/DNOMINMAX',"/I$imgui",
+                      "$PSScriptRoot/test/preview.cpp",'ConfigFiles.obj','imgui.obj','imgui_draw.obj','imgui_tables.obj','imgui_widgets.obj',
+                      '/Fopreview-test.obj','/Fepreview-test.exe','/link','bcrypt.lib','user32.lib','ole32.lib')
     & "$out/preview-test.exe" "$repo/runtime/data/packed-equipment.txt" "$out/test-$([guid]::NewGuid())"
     if ($LASTEXITCODE) { throw "Panel preview regression exited with $LASTEXITCODE" }
     Invoke-Compiler ($flags + @('/W4','/WX',"$PSScriptRoot/test/configuration.cpp",'ConfigFiles.obj',

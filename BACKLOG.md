@@ -34,6 +34,7 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 | --- | --- | --- | --- |
 | P1 | Closed | **面板直接绑定。** 勾选目标键即授权驱动。[CS-EXP-003](../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-003.md) | 已通过 ImGui 离线回归。 |
 | P2 | Open | **TR-09 · 面板呈现队列。** 更换呈现队列后，面板可能继续向旧队列提交。受测设置中尚无触发记录。[技术审查](../MHWI-BlendShapeResearch/docs/review/post-compatibility-technical-review.md) | 在支持的设置下切换显示配置并能复现面板故障时，记录设置并核对队列是否更换。 |
+| P3 | Deferred | **Panel 手动保存机制。** 当前沿用自动合并保存、拖动结束及换装优先保存和失败重试。[PR-003 性能修订](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-003-implementation.md) | Panel 重构完成后再评估是否需要手动保存。本轮仅登记。 |
 | P3 | Deferred | **UX-03 · 面板独立发展。** 当前面板用于公开 API 测试。[面板说明](panel/README.md) | 功能扩展和界面改进待有具体使用需求时单独排期。影响现有测试功能的故障按实际影响跟踪。 |
 
 ## 自动表情开发与跟踪事项

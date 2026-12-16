@@ -33,12 +33,25 @@ struct Loaded {
     bool ready() const { return read.due == never && read.error == Error::None; }
 };
 
+struct Directory {
+    std::set<Key> available, controlled;
+    std::set<uint32_t> uncertain;
+    bool stale{};
+};
+
 struct Slot : Loaded {
     Identity id;
     bool present{};
     // Model-space keys only. A selection index never survives a reload.
     std::set<Key> established;
+    std::set<uint32_t> uncertain;
+    std::string warning;
     bool changed{};
+
+    bool waiting(const Key& key) const {
+        return !ready() || (value.equipment.manual.contains(key) &&
+            (uncertain.contains(key.first) || !established.contains(key)));
+    }
     Tick retryAt{never};
     std::optional<bool> authorized;
 };
@@ -228,8 +241,11 @@ public:
             if (slot.present && slot.read.due <= now) rescan = true;
     }
 
-    // Only the offline consumer participates at this stage. It owns live
-    // control and any recovery evidence. The coordinator owns baseline order.
+    void invalidate() {
+        selection.reset();
+        rescan = true;
+    }
+
     template<class Consumer>
     void apply(Consumer& consumer, Tick now) {
         consumer.begin(selection);
@@ -243,35 +259,49 @@ public:
             slot.changed = false;
             slot.authorized = allowed;
             slot.retryAt = never;
+            slot.warning.clear();
+            slot.uncertain.clear();
             if (data.manual.empty() && data.bindings.empty()) {
                 consumer.authorize(slot.id, {});
                 continue;
             }
-            const auto keys = consumer.resolve(slot.id, data);
-            if (!keys) {
-                consumer.authorize(slot.id, {});
-                slot.retryAt = now + idleMs;
-                continue;
-            }
-            std::erase_if(slot.established, [&](const Key& key) { return !keys->contains(key); });
+            auto keys = consumer.resolve(slot.id, data);
+            auto stale = [&] {
+                slot.changed = true;
+                invalidate();
+                consumer.begin(selection);
+            };
+            if (keys.stale) { stale(); return; }
+            slot.uncertain = std::move(keys.uncertain);
+            // Only a complete catalogue proves absence. Preserve migrated requests
+            // across transient failures, but keep those rows locked until rechecked.
+            std::erase_if(slot.established, [&](const Key& key) {
+                return !slot.uncertain.contains(key.first) && !keys.available.contains(key);
+            });
             std::map<uint32_t, std::map<Key, float>> groups;
-            for (const auto& [key, value] : data.manual)
-                if (keys->contains(key) && !slot.established.contains(key))
-                    groups[key.first].emplace(key, value);
+            bool missing{}, locked{}, rejected{};
+            for (const auto& [key, value] : data.manual) {
+                if (slot.uncertain.contains(key.first)) continue;
+                if (!keys.available.contains(key)) missing = true;
+                else if (!slot.established.contains(key)) {
+                    if (keys.controlled.contains(key)) locked = true;
+                    else groups[key.first].emplace(key, value);
+                }
+            }
             for (const auto& [mesh, group] : groups) {
                 const auto result = consumer.baseline(slot.id, mesh, group);
-                if (result == Error::Stale) {
-                    selection.reset();
-                    consumer.begin(selection);
-                    rescan = slot.changed = true;
-                    return;
-                }
-                if (result != Error::None) slot.retryAt = now + idleMs;
+                if (result == Error::Stale) { stale(); return; }
+                if (result != Error::None) rejected = true;
                 else for (const auto& item : group) slot.established.insert(item.first);
             }
+            if (rejected || locked || !slot.uncertain.empty()) slot.retryAt = now + idleMs;
+            if (rejected) slot.warning += "手动基线写入被拒，等待重试。";
+            if (locked) slot.warning += "等待自动控制或原值恢复结束。";
+            if (!slot.uncertain.empty()) slot.warning += "部分网格查询失败，等待重查。";
+            if (missing) slot.warning += "部分手动目标缺失或不唯一，已保留配置。";
             std::map<Key, Rule> eligible;
             if (allowed) for (const auto& [key, rule] : data.bindings)
-                if (keys->contains(key) && (!data.manual.contains(key) || slot.established.contains(key)))
+                if (keys.available.contains(key) && (!data.manual.contains(key) || slot.established.contains(key)))
                     eligible.emplace(key, rule);
             consumer.authorize(slot.id, eligible);
         }
@@ -287,6 +317,8 @@ public:
         for (const auto& [file, item] : pending)
             if (item.write.error != Error::None)
                 return (file == preferences ? "全局偏好" : file.model) + " 未保存。" + message(item.write.error);
+        for (const auto& slot : slots)
+            if (slot.present && !slot.warning.empty()) return slot.id.file.model + "  " + slot.warning;
         return {};
     }
 

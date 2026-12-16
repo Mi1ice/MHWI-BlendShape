@@ -27,10 +27,423 @@ struct Source {
 };
 
 static bool reject;
-static uint32_t lastWriteCount;
-static int writeBatch(const MHWI_EquipmentWrite* writes, uint32_t count, uint32_t* part) {
+static uint32_t lastWriteCount, rejectMesh = UINT32_MAX;
+struct Batch { std::vector<MHWI_EquipmentWrite> members; int result; };
+static std::vector<Batch> writes;
+static int writeBatch(const MHWI_EquipmentWrite* batch, uint32_t count, uint32_t* part) {
     lastWriteCount = count;
-    return reject ? MHWI_GROUP_REJECTED : MHWI_SetEquipmentKeys(writes, count, part);
+    const int result = reject || batch->mesh == rejectMesh ? MHWI_GROUP_REJECTED : MHWI_SetEquipmentKeys(batch, count, part);
+    writes.push_back({{batch, batch + count}, result});
+    std::printf("batch result=%d", result);
+    for (const auto& w : writes.back().members) {
+        float value{};
+        const int read = MHWI_GetEquipmentKeyWeight(w.handle, w.mesh, w.key, &value);
+        std::printf(" [%llu/%u/%u %.6g read=%d:%.6g]", w.handle, w.mesh, w.key, w.weight, read, value);
+    }
+    std::puts("");
+    return result;
+}
+
+namespace cfg = panel::config;
+using cfg::Error;
+static const cfg::File gear{MHWI_WAIST, "pl/f_equip/pl024_0000/wst/mod/f_wst024_0000.mod3"};
+static const cfg::Key wide0{0, "加宽"}, wide1{1, "加宽"}, tight{1, "收紧"};
+
+static cfg::Document readConfig(const cfg::Files& files, const cfg::File& file) {
+    cfg::Document value;
+    assert(files.load(file, value) == Error::None);
+    return value;
+}
+
+static void seed(const cfg::Files& files, const cfg::File& file, const cfg::Equipment& data) {
+    std::string bytes;
+    assert(cfg::encode(file, {data}, bytes) == Error::None);
+    assert(files.save(file, readConfig(files, file).original, bytes) == Error::None);
+}
+
+static float request(uint64_t handle, unsigned mesh, unsigned key) {
+    float value{};
+    assert(MHWI_GetEquipmentKeyWeight(handle, mesh, key, &value));
+    return value;
+}
+
+static unsigned failMesh = UINT32_MAX;
+static int queryStatus(uint64_t handle, uint32_t mesh, uint32_t* status) {
+    return mesh != failMesh && MHWI_EquipmentMeshStatus(handle, mesh, status);
+}
+
+// Isolated working directory, no ImGui context. The two additional fixtures
+// need only a name catalogue and real Runtime requests, no draw data.
+static void checkManual(const cfg::fs::path& root, const panel::EquipmentApi& api) {
+    const cfg::File other{MHWI_WAIST, "pl/f_equip/b/wst/mod/b.mod3"};
+    const cfg::File body{MHWI_BODY, "pl/f_equip/c/body/mod/c.mod3"};
+    for (const auto& file : {other, body}) {
+        auto& data = installed_equipment.previews[{file.model, 0}].data;
+        data.slot = file.part == MHWI_BODY ? "body" : "waist";
+        data.geometry.record = 0;
+        data.keys.emplace_back().name = "AA";
+    }
+    auto wearA = [] { equip(0xa50000, gear.model.c_str(), {1,0,0,0,0,0,1,1}, MHWI_WAIST); };
+    auto wearB = [&] { equip(0xb50000, other.model.c_str(), {1}, MHWI_WAIST); };
+    equip(0xc50000, body.model.c_str(), {1});
+    wearA();
+    assert(cfg::fs::create_directory(root));
+    cfg::Files files{root};
+    cfg::Equipment original{{{wide0, 0.f}, {wide1, .7f}, {tight, .2f}, {{2, "缺项"}, .3f}},
+                            {{wide0, cfg::Rule::BlinkLeft}}, true};
+    seed(files, gear, original);
+    seed(files, other, {{{{0, "AA"}, .4f}}});
+    seed(files, body, {{{{0, "AA"}, .8f}}});
+    const auto before = readConfig(files, gear).original;
+    morphgui::View view;
+    auto& config = view.configuration;
+    Source source;
+    Sample sample;
+    std::recursive_mutex gui;
+    auto reset = [&] {
+        config = {};
+        view.expressions.session.reset();
+        view.preview = {};
+        view.mesh = panel::allMeshes;
+        view.part = MHWI_WAIST;
+        view.preview.api = api;
+        view.preview.api.write = writeBatch;
+        view.preview.api.status = queryStatus;
+    };
+    auto tick = [&](bool visible = false) {
+        config.flush(files, GetTickCount64());
+        config.discover(files, GetTickCount64(), api.snapshot, [](const auto&) {});
+        morphgui::Expressions::Lock lock(gui);
+        view.refresh = visible;
+        assert(!view.update(lock, source, sample, true));
+    };
+    auto handle = [&] { return config.current(MHWI_WAIST)->id.generation; };
+    auto weights = [&](float a, float b) {
+        assert(request(handle(), 0, 2) == a && request(handle(), 1, 0) == b);
+    };
+    reset();
+    MHWI_EquipmentInfo info{};
+    assert(api.at(MHWI_WAIST, &info));
+    assert(MHWI_SetEquipmentKey(info.generation, 0, 2, .9f) && MHWI_SetEquipmentKey(info.generation, 0, 3, .6f));
+    writes.clear();
+    tick();
+    weights(0, .7f);
+    assert(request(handle(), 0, 3) == .6f && !view.expressions.enabled && view.preview.keys.empty());
+    const auto chest = config.current(MHWI_BODY)->id.generation;
+    assert(request(chest, 0, 0) == .8f && MHWI_SetEquipmentKey(chest, 0, 0, .1f));
+    wearB();
+    tick();
+    assert(request(handle(), 0, 0) == .4f);
+    wearA();
+    tick();
+    weights(0, .7f);
+    assert(request(chest, 0, 0) == .1f && writes.size() == 6);
+    const auto previous = config.snapshot()->target_id;
+    put(fixture_manager + 0xae40, Address{0x910000});
+    put(player + 0x12600, Address{0x910000});
+    put(fixture_manager + 0x48, mhwi::equipment::Entry{0x910000, 1, -1, player});
+    tick();
+    assert(config.snapshot()->player_address == player && config.snapshot()->target_id != previous);
+    weights(0, .7f);
+    assert(writes.size() == 9 && config.unsaved().empty());
+    reset();
+    tick();
+    weights(0, .7f);
+    assert(writes.size() == 12 && !readConfig(files, cfg::preferences).original);
+    assert(config.unsaved().empty() && readConfig(files, gear).original == before);
+    std::puts("PASS T01 hidden A-B-A, independent body, same address new target, recreated client, explicit zero and untouched aa");
+
+    assert(MHWI_SetEquipmentKey(handle(), 1, 0, .51f));
+    equipment_reader_ready = false;
+    tick();
+    assert(!config.snapshot());
+    equipment_reader_ready = true;
+    tick();
+    weights(0, .51f);
+    assert(writes.size() == 12);
+    reset();
+    view.preview.api.name = [](uint64_t h, uint32_t mesh, uint32_t key, char* name, uint32_t size) {
+        return MHWI_EquipmentKeyName(h, mesh, mesh == 0 && key == 3 ? 2 : key, name, size);
+    };
+    writes.clear();
+    tick(true);
+    assert(writes.size() == 2 && view.weights[2]->waiting && !view.preview.keys[2].unique());
+    assert(!config.current(MHWI_WAIST)->established.contains(wide0));
+    std::puts("PASS T01/T04 failed snapshot pauses, recovered instance preserves external request, duplicate key locked");
+
+    auto recheck = [&](cfg::Tick now) {
+        morphgui::Manual manual{view.preview.api, view.expressions.session};
+        config.apply(manual, now);
+        view.refreshPreview();
+    };
+    reset();
+    view.mesh = 0;
+    view.preview.api.mesh = [](uint64_t h, uint32_t mesh, uint32_t* count) -> int {
+        return mesh == 1 ? 0 : MHWI_EquipmentMesh(h, mesh, count);
+    };
+    tick(true);
+    assert(view.counts[1] == UINT32_MAX && view.weights[2] && !view.weights[2]->waiting);
+    assert(config.current(MHWI_WAIST)->uncertain.contains(1));
+    view.mesh = panel::allMeshes;
+    tick(true);
+    assert(!view.preview.handle);
+    reset();
+    failMesh = 1;
+    writes.clear();
+    tick(true);
+    assert(view.weights[2]->waiting && writes.size() == 2 && !view.configurationError.empty());
+    const auto due = config.current(MHWI_WAIST)->retryAt;
+    view.edit(2, .5f);
+    tick(true);
+    assert(config.unsaved().empty() && writes.size() == 2);
+    view.mesh = 0;
+    view.refreshPreview();
+    assert(!view.weights[2]->waiting);
+    view.edit(2, .15f);
+    tick(true);
+    assert(request(handle(), 0, 2) == .15f);
+    failMesh = UINT32_MAX;
+    recheck(due - 1);
+    assert(writes.size() == 3);
+    runtime_ready = false;
+    recheck(due);
+    assert(writes.size() == 4 && writes.back().result == MHWI_GROUP_REJECTED);
+    runtime_ready = true;
+    recheck(due + cfg::idleMs);
+    recheck(due + 2 * cfg::idleMs);
+    assert(writes.size() == 5 && writes.back().result == MHWI_GROUP_ACCEPTED);
+    weights(.15f, .7f);
+    assert(config.current(MHWI_WAIST)->warning.find("缺失") != std::string::npos);
+    reset();
+    rejectMesh = 1;
+    tick(true);
+    assert(view.weights[2]->waiting && !view.weights[1]->waiting);
+    rejectMesh = UINT32_MAX;
+    wearB();
+    writes.clear();
+    tick();
+    recheck(cfg::never - 1);
+    assert(writes.size() == 1 && writes.front().members.front().handle == handle());
+    wearA();
+    tick(true);
+    std::puts("PASS T04 query/reject/retry scoped by mesh, locked merged row, independent edit, no repeat or late old-wear write");
+
+    writes.clear();
+    for (const float value : {-.1f, 1.1f, NAN, INFINITY}) view.edit(2, value);
+    tick(true);
+    assert(writes.empty() && config.unsaved().empty());
+    view.preview.api.write = [](const MHWI_EquipmentWrite*, uint32_t count, uint32_t*) -> int {
+        assert(count == 2);
+        std::puts("batch result=STALE (forced after reservation), members=2");
+        return MHWI_GROUP_STALE;
+    };
+    view.edit(2, .5f);
+    tick(true);
+    assert(!config.snapshot() && config.unsaved().empty());
+    view.preview.api.write = writeBatch;
+    tick(true);
+    weights(0, .7f);
+    reject = true;
+    view.edit(2, .5f);
+    tick(true);
+    assert(config.unsaved().empty() && writes.size() == 1 && writes.back().members.size() == 2);
+    weights(0, .7f);
+    reject = false;
+    view.edit(2, .25f);
+    tick(true);
+    const auto sent = config.unsaved().at(gear);
+    std::printf("accepted version=%llu pending=%s\n", sent.version, sent.bytes.c_str());
+    reject = true;
+    view.edit(2, .3f, false, 1);
+    view.edit(2, .4f, false, 1);
+    assert(view.expressions.commands.size() == 1);
+    tick(true);
+    assert(writes.back().members.front().weight == .4f && writes.back().result == MHWI_GROUP_REJECTED);
+    reject = false;
+    const auto& retainedEdit = config.unsaved().at(gear);
+    assert(sent.version == retainedEdit.version && sent.bytes == retainedEdit.bytes && readConfig(files, gear).original == before);
+    std::printf("after rejection version=%llu pending=%s disk=%s\n", retainedEdit.version,
+                retainedEdit.bytes.c_str(), before->c_str());
+    auto expected = original;
+    expected.manual[wide0] = expected.manual[wide1] = .25f;
+    assert(config.current(MHWI_WAIST)->value.equipment == expected);
+    weights(.25f, .25f);
+    view.edit(2, .9f);
+    view.mesh = 0;
+    tick(true);
+    assert(writes.size() == 3 && config.unsaved().at(gear).version == sent.version);
+    view.mesh = panel::allMeshes;
+    view.refreshPreview();
+    view.edit(1, .11f);
+    view.edit(3, .22f);
+    view.edit(2, .5f);
+    do { tick(true); } while (!view.expressions.commands.empty());
+    weights(.5f, .5f);
+    expected.manual[{0,"AA"}] = .11f;
+    expected.manual[{0,"aa"}] = .22f;
+    expected.manual[wide0] = expected.manual[wide1] = .5f;
+    assert(request(handle(), 0, 1) == .11f && request(handle(), 0, 3) == .22f);
+    assert(config.current(MHWI_WAIST)->value.equipment == expected);
+    config.acknowledge(gear, sent, Error::Io, GetTickCount64());
+    assert(config.unsaved().at(gear).write.error == Error::None);
+    wearB();
+    tick();
+    assert(config.unsaved().at(gear).write.due == 0);
+    tick();
+    assert(config.unsaved().empty() && readConfig(files, gear).equipment == expected);
+    std::puts("PASS T02 exact AA/aa, merged members and JSON; T03 invalid, rejected first/replacement, changed selection; T07 latest version and swap priority");
+    wearA();
+    tick(true);
+    const auto path = (files.game / "nativePC" / gear.model).replace_extension(".json");
+    assert(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_READONLY));
+    view.edit(2, .6f, true);
+    tick(true);
+    tick(true);
+    assert(view.failedSave == gear && view.unsaved && config.unsaved().at(gear).write.error == Error::Io);
+    assert(readConfig(files, gear).equipment == expected);
+    wearB();
+    tick();
+    wearA();
+    tick(true);
+    weights(.6f, .6f);
+    assert(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL));
+    auto retry = [&] {
+        view.expressions.post([&] { config.retry(gear); });
+        tick(true);
+        tick(true);
+    };
+    retry();
+    expected.manual[wide0] = expected.manual[wide1] = .6f;
+    assert(!view.unsaved && readConfig(files, gear).equipment == expected);
+    seed(files, gear, original);
+    view.edit(2, .8f, true);
+    tick(true);
+    tick(true);
+    assert(view.failedSave == gear && config.unsaved().at(gear).write.error == Error::Conflict);
+    retry();
+    assert(readConfig(files, gear).equipment == original && view.unsaved);
+    seed(files, gear, expected);
+    retry();
+    expected.manual[wide0] = expected.manual[wide1] = .8f;
+    assert(readConfig(files, gear).equipment == expected && !view.unsaved);
+    std::printf("after retry pending=%zu disk=%s\n", view.unsaved, readConfig(files, gear).original->c_str());
+    std::puts("PASS T07 read-only, pending rewear, explicit retry, conflict protected, bindings, hide and absent keys retained");
+
+    auto fill = [&](size_t count) {
+        auto live = *config.snapshot();
+        for (size_t i = 0; i < count; ++i) {
+            auto& head = live.equipment[MHWI_HEAD];
+            head.generation = live.wear[MHWI_HEAD] = 100 + i;
+            sprintf_s(head.model_path, "pl/f_equip/q%zu/helm/mod/head.mod3", i);
+            config.discover(files, 0, [&](auto* out) { *out = live; return 1; }, [](const auto&) {});
+            const auto id = config.current(MHWI_HEAD)->id;
+            assert(config.edit(id, {}, 0, false, [] { return Error::None; }) == Error::None);
+        }
+        assert(config.unsaved().size() == cfg::maxPending);
+    };
+    auto execute = [&] {
+        morphgui::Expressions::Lock lock(gui);
+        assert(!view.update(lock, source, sample, true));
+    };
+    fill(cfg::maxPending);
+    writes.clear();
+    view.edit(2, .1f);
+    execute();
+    assert(writes.empty() && !config.unsaved().contains(gear) && config.current(MHWI_WAIST)->value.equipment == expected);
+    weights(.8f, .8f);
+    reset();
+    tick(true);
+    view.edit(2, .2f);
+    execute();
+    fill(cfg::maxPending - 1);
+    writes.clear();
+    view.edit(2, .4f);
+    execute();
+    weights(.4f, .4f);
+    assert(writes.size() == 1 && config.unsaved().size() == cfg::maxPending && config.unsaved().at(gear).version == 13);
+    auto full = original;
+    while (full.manual.size() + full.bindings.size() < cfg::maxEntries)
+        full.manual[{9, std::to_string(full.manual.size())}] = 0;
+    seed(files, gear, full);
+    reset();
+    tick(true);
+    writes.clear();
+    const auto aa = request(handle(), 0, 1);
+    view.edit(1, .8f, false, 1);
+    view.edit(1, .9f, false, 1);
+    assert(view.expressions.commands.size() == 1);
+    tick(true);
+    assert(writes.empty() && !view.unsaved && request(handle(), 0, 1) == aa);
+    assert(readConfig(files, gear).equipment == full && config.current(MHWI_WAIST)->value.equipment == full);
+    std::puts("PASS T03 12/12 new path zero calls, existing path merge, 8193rd entry zero calls with disk and requests unchanged");
+
+    seed(files, gear, original);
+    reset();
+    tick(true);
+    writes.clear();
+    auto& queue = view.expressions.commands;
+    auto slide = [&](float value) { view.edit(2, value, false, 1); };
+    auto drain = [&] { while (!queue.empty()) tick(true); };
+    slide(.1f);
+    slide(.2f);
+    slide(NAN);
+    assert(queue.size() == 1);
+    // Simulate new input arriving while the first edit is already off the queue.
+    auto running = std::move(queue.front());
+    queue.pop_front();
+    slide(.3f);
+    slide(.4f);
+    {
+        morphgui::Expressions::Lock lock(gui);
+        running(lock);
+    }
+    weights(.2f, .2f);
+    assert(queue.size() == 1);
+    view.edit(1, .5f, false, 1);
+    slide(.6f);
+    view.edit(2, .7f, true);
+    slide(.8f);
+    view.expressions.post([&] { weights(.8f, .8f); });
+    slide(.9f);
+    view.edit(2, .95f, false, 2);
+    view.finishEdit();
+    assert(queue.size() == 9);
+    drain();
+    const float sequence[]{.2f, .4f, .5f, .6f, .7f, .8f, .9f, .95f};
+    assert(writes.size() == std::size(sequence));
+    for (size_t i = 0; i < writes.size(); ++i) {
+        assert(writes[i].result == MHWI_GROUP_ACCEPTED && writes[i].members.size() == (i == 2 ? 1u : 2u));
+        for (const auto& member : writes[i].members) assert(member.weight == sequence[i]);
+    }
+    tick(true);
+    assert(!view.unsaved && readConfig(files, gear).equipment.manual.at(wide1) == .95f);
+    std::puts("PASS T08 tail only, in-flight preserved, A-B-A, numeric, queued event, distinct gestures and finish in FIFO order");
+
+    // A target or membership change must never replace a previous selection.
+    writes.clear();
+    slide(.12f);
+    ++view.wear;
+    slide(.13f);
+    --view.wear;
+    slide(.14f);
+    std::swap(view.preview.keys[2].members[0], view.preview.keys[2].members[1]);
+    slide(.15f);
+    std::swap(view.preview.keys[2].members[0], view.preview.keys[2].members[1]);
+    slide(.16f);
+    assert(queue.size() == 5);
+    drain();
+    assert(writes.size() == 3 && writes[0].members[0].weight == .12f &&
+           writes[1].members[0].weight == .14f && writes[2].members[0].weight == .16f);
+    weights(.16f, .16f);
+    slide(.17f);
+    slide(.18f);
+    wearB();
+    drain();
+    assert(writes.size() == 4 && writes.back().members.front().handle == handle());
+    assert(request(handle(), 0, 0) == .4f);
+    tick();
+    assert(readConfig(files, gear).equipment.manual.at(wide0) == .16f);
+    std::puts("PASS T08 wear and complete member boundaries, merged stale edit rejected after swap");
 }
 
 static void checkWeightScrolling() {
@@ -106,6 +519,7 @@ static void checkInstallRetries() {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
     checkInstallRetries();
     assert(argc == 3); // packed index, fresh working directory
     std::ifstream index{std::filesystem::path(argv[1])};
@@ -172,7 +586,9 @@ int wmain(int argc, wchar_t** argv) {
     view.part = MHWI_WAIST;
     view.preview.api = preview.api;
     view.preview.api.write = writeBatch;
-    view.refreshPreview();
+    panel::config::Files files{dir};
+    auto& config = view.configuration;
+    std::recursive_mutex gui;
     auto& state = view.expressions;
     Source source;
     Sample sample;
@@ -186,7 +602,13 @@ int wmain(int argc, wchar_t** argv) {
         local.valid = n::completeTransform;
         sample.standard.chainComplete[bone.index] = 1;
     }
-    auto tick = [&](bool available = true) { return state.update(view.preview.api, source, sample, available); };
+    auto tick = [&](bool available = true) {
+        config.flush(files, GetTickCount64());
+        config.discover(files, GetTickCount64(), view.preview.api.snapshot, [](const auto&) {});
+        morphgui::Expressions::Lock lock(gui);
+        view.refresh = true;
+        return view.update(lock, source, sample, available);
+    };
     state.enumerate = true;
     assert(!tick());
     assert(view.mesh == panel::allMeshes && view.preview.keys.size() == 5);
@@ -247,7 +669,9 @@ int wmain(int argc, wchar_t** argv) {
     view.mesh = panel::allMeshes;
     view.refreshPreview();
     assert(view.controlled(2));
-    view.edit(2, .9f);
+    view.edit(2, .7f, false, 5);
+    view.edit(2, .9f, false, 5);
+    assert(state.commands.size() == 1);
     assert(tick() && std::strstr(view.notice, "自动控制"));
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 0, 2, &weight) && weight == .8f);
     view.mesh = 1;
@@ -307,7 +731,7 @@ int wmain(int argc, wchar_t** argv) {
     expectStaleNotice("after-reload.txt");
     assert(MHWI_SetEquipmentKey(waist.generation, 0, 2, .25f));
     view.notice = "";
-    auto equipmentPage = [&] {
+    auto equipmentPage = [&](bool consume = true) {
         view.refreshPreview();
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(10, 10));
@@ -317,7 +741,7 @@ int wmain(int argc, wchar_t** argv) {
         view.equipment();
         ImGui::End();
         ImGui::Render();
-        assert(!tick());
+        if (consume) assert(!tick());
         return origin;
     };
     const auto equipmentOrigin = equipmentPage();
@@ -339,6 +763,65 @@ int wmain(int argc, wchar_t** argv) {
     clickEquipment(500, rowY);
     assert(lastWriteCount == 2 && !view.weights[2]->mixed);
     assert(view.weights[2]->value != .25f && view.weights[2]->value != .8f);
+    // Clicking the first member's value still edits the other members.
+    assert(MHWI_SetEquipmentKey(waist.generation, 1, 0, 0));
+    equipmentPage();
+    assert(view.weights[2]->mixed);
+    io.AddMouseButtonEvent(0, true);
+    equipmentPage(false);
+    const auto sliderId = ImGui::GetActiveID();
+    io.AddMouseButtonEvent(0, false);
+    equipmentPage(false);
+    assert(state.commands.size() == 2);
+    do { assert(!tick()); } while (!state.commands.empty());
+    assert(!view.weights[2]->mixed && !tick());
+
+    // Two discrete keyboard steps on the same active slider must execute in order.
+    const auto startWeight = view.weights[2]->value;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    auto press = [&](ImGuiKey key) {
+        io.AddKeyEvent(key, true);
+        equipmentPage(false);
+        io.AddKeyEvent(key, false);
+        equipmentPage(false);
+    };
+    writes.clear();
+    ImGui::ActivateItemByID(sliderId);
+    equipmentPage(false);
+    assert(ImGui::GetActiveID() == sliderId);
+    press(ImGuiKey_RightArrow);
+    press(ImGuiKey_RightArrow);
+    assert(state.commands.size() == 2);
+    press(ImGuiKey_Escape); // ImGui restores the value from activation.
+    io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+    do { assert(!tick()); } while (!state.commands.empty());
+    assert(!tick() && writes.size() == 3 && !view.unsaved);
+    assert(writes[0].members.front().weight < writes[1].members.front().weight);
+    assert(writes[2].members.front().weight == startWeight && view.weights[2]->value == startWeight);
+    std::puts("PASS T08 mixed click queues finish, keyboard steps and Escape stay discrete");
+    // Delay worker consumption across two real ImGui gestures on the same row.
+    writes.clear();
+    for (int gesture = 0; gesture < 2; ++gesture) {
+        io.AddMousePosEvent(equipmentOrigin.x + 500, rowY);
+        equipmentPage(false);
+        io.AddMouseButtonEvent(0, true);
+        equipmentPage(false);
+        for (float x : {520.f, 580.f, 610.f + gesture * 20.f}) {
+            io.AddMousePosEvent(equipmentOrigin.x + x, rowY);
+            equipmentPage(false);
+        }
+        assert(state.commands.size() == size_t(gesture * 2 + 1));
+        io.AddMouseButtonEvent(0, false);
+        equipmentPage(false);
+        assert(state.commands.size() == size_t(gesture * 2 + 2));
+    }
+    do { assert(!tick()); } while (!state.commands.empty());
+    assert(!tick() && writes.size() == 2 && !view.unsaved);
+    const auto lastDrag = writes.back().members.front().weight;
+    assert(writes[0].members.size() == 2 && writes[1].members.size() == 2);
+    assert(writes[0].members.front().weight < lastDrag && view.weights[2]->value == lastDrag);
+    assert(readConfig(files, gear).equipment.manual.at(wide0) == lastDrag);
+    std::puts("PASS T08 two real slider gestures, one pending edit and one independent finish per gesture");
     assert(MHWI_SetEquipmentKey(waist.generation, 0, 2, 0));
     clickEquipment(800, rowY);
     io.AddInputCharactersUTF8("0");
@@ -349,7 +832,42 @@ int wmain(int argc, wchar_t** argv) {
     io.AddKeyEvent(ImGuiKey_Enter, false);
     equipmentPage();
     assert(!view.weights[2]->mixed && view.weights[2]->value == 0);
-    std::puts("PASS ImGui search, slider and numeric input update both meshes after key reorder");
+    auto merged = readConfig(files, gear).equipment;
+    assert(merged.manual.at(wide0) == 0 && merged.manual.at(wide1) == 0);
+    // Returning to the last readback must replace the pending middle value.
+    writes.clear();
+    io.AddMousePosEvent(equipmentOrigin.x + 600, rowY);
+    equipmentPage(false);
+    io.AddMouseButtonEvent(0, true);
+    equipmentPage(false);
+    assert(state.commands.size() == 1);
+    io.AddMousePosEvent(equipmentOrigin.x + 300, rowY);
+    equipmentPage(false);
+    io.AddMouseButtonEvent(0, false);
+    equipmentPage(false);
+    assert(state.commands.size() == 2);
+    do { assert(!tick()); } while (!state.commands.empty());
+    assert(!tick() && !view.unsaved && writes.size() == 1 && writes[0].members.size() == 2);
+    assert(!view.weights[2]->mixed && view.weights[2]->value == 0);
+    assert(readConfig(files, gear).equipment == merged);
+    std::puts("PASS T08 drag back to zero before worker consumption, one batch and matching disk");
+    view.mesh = 1;
+    equipmentPage();
+    clickEquipment(540, rowY);
+    assert(lastWriteCount == 1 && view.weights[0]->value > 0 && request(waist.generation, 0, 2) == 0);
+    equipmentPage();
+    assert(readConfig(files, gear).equipment.manual.at(wide1) == view.weights[0]->value);
+    clickEquipment(800, rowY);
+    io.AddInputCharactersUTF8("0");
+    equipmentPage();
+    io.AddKeyEvent(ImGuiKey_Enter, true);
+    equipmentPage();
+    io.AddKeyEvent(ImGuiKey_Enter, false);
+    equipmentPage();
+    assert(view.weights[0]->value == 0 && readConfig(files, gear).equipment == merged);
+    view.mesh = panel::allMeshes;
+    view.refreshPreview();
+    std::puts("PASS T02 ImGui search, slider and numeric input on merged and single rows, per-member readback and disk");
     // Exercise the real widgets with ImGui input and the worker command queue.
     state.enumerate = true;
     assert(!tick());
@@ -447,7 +965,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(tick() && session.Controls(oldWear, lid));
     state.enable(false);
     assert(!tick() && MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .65f);
-    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 0, &weight) && weight == 0);
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 0, &weight) && weight == .3f);
     std::puts("PASS same-wear reload restores the original by name after key reorder");
 
     state.enable(true);
@@ -470,8 +988,9 @@ int wmain(int argc, wchar_t** argv) {
     assert(MHWI_EquipmentAt(MHWI_WAIST, &waist));
     const auto newWear = MHWI_EquipmentWear(waist.generation);
     assert(newWear && newWear != oldWear);
-    assert(MHWI_SetEquipmentKey(waist.generation, 1, 1, .55f));
     assert(tick() && !session.HasControl());
+    assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == 0);
+    assert(MHWI_SetEquipmentKey(waist.generation, 1, 1, .55f));
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .55f);
     ++source.sequence;
     assert(tick() && session.Controls(newWear, lid) && session.Controls(newWear, mouth));
@@ -516,4 +1035,76 @@ int wmain(int argc, wchar_t** argv) {
     closePicker();
     checkWeightScrolling();
     ImGui::DestroyContext();
+    // Reconnect the manual client while the legacy Session owns a request.
+    const cfg::Key brow{0, "眉"};
+    cfg::Equipment saved{{{brow, .42f}, {wide1, .35f}, {tight, .3f}}};
+    seed(files, gear, saved);
+    config = {};
+    writes.clear();
+    assert(tick() && session.Controls(returned, mouth));
+    assert(writes.size() == 1 && writes[0].members.size() == 1 && writes[0].members[0].mesh == 1);
+    auto retryManual = [&] {
+        const auto due = config.current(MHWI_WAIST)->retryAt;
+        assert(due != cfg::never);
+        morphgui::Manual manual{view.preview.api, state.session};
+        config.apply(manual, due);
+    };
+    state.enable(false);
+    reject = true;
+    assert(tick() && session.Controls(returned, mouth));
+    writes.clear();
+    retryManual();
+    assert(writes.empty() && session.Entries()[0].restoring);
+    reject = false;
+    assert(!tick() && !session.HasControl());
+    assert(request(view.preview.handle, 0, 0) == 0);
+    retryManual();
+    assert(request(view.preview.handle, 0, 0) == .42f && config.unsaved().empty());
+    view.mesh = 1;
+    view.refreshPreview();
+    assert(MHWI_SetEquipmentKey(view.preview.handle, 1, 0, .61f));
+    assert(!tick() && view.weights[0]->value == .61f);
+    const auto oldHandle = view.preview.handle;
+    fixture("2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n");
+    view.edit(0, .99f);
+    assert(MHWI_ReloadEquipmentPreviewChecked(oldHandle, 1) == MHWI_PREVIEW_LOADED);
+    view.preview.api.status = queryStatus;
+    failMesh = 1;
+    writes.clear();
+    assert(!tick() && view.weights[1]->waiting && writes.empty());
+    assert(view.preview.handle != oldHandle && request(view.preview.handle, 1, 1) == .61f);
+    failMesh = UINT32_MAX;
+    retryManual();
+    assert(writes.size() == 1 && writes.front().members.size() == 1 && writes.front().members.front().key == 0);
+    assert(request(view.preview.handle, 1, 1) == .61f && request(view.preview.handle, 1, 0) == .3f);
+    assert(!tick() && view.weights[1]->value == .61f && !view.weights[1]->waiting);
+    const auto retainedHandle = view.preview.handle;
+    std::ofstream(file) << "invalid";
+    view.reload();
+    assert(!tick() && view.preview.handle == retainedHandle && std::strstr(view.notice, "仍在预览"));
+    view.preview.api.reload = [](uint64_t, uint32_t) -> int { return MHWI_PREVIEW_REJECTED; };
+    view.reload();
+    assert(!tick() && !config.snapshot() && std::strstr(view.notice, "拒绝"));
+    view.preview.api.reload = preview.api.reload;
+    assert(!tick() && view.preview.handle == retainedHandle && writes.size() == 1);
+    assert(config.unsaved().empty() && readConfig(files, gear).equipment == saved);
+    view.edit(0, .27f, true);
+    assert(!tick() && !tick());
+    saved.manual[tight] = .27f;
+    assert(request(view.preview.handle, 1, 1) == .61f && request(view.preview.handle, 1, 0) == .27f);
+    assert(readConfig(files, gear).equipment == saved && !view.unsaved);
+    std::printf("external=0.61 after edit pending=%zu disk=%s\n", view.unsaved, readConfig(files, gear).original->c_str());
+    fixture("1\n\"加宽\" all 6 0 0\nend\n");
+    view.edit(0, .27f, false, 6);
+    view.reload();
+    view.edit(0, .87f, false, 6);
+    view.edit(0, .88f, false, 6);
+    assert(state.commands.size() == 3);
+    do { assert(!tick()); } while (!state.commands.empty());
+    config.prioritize(gear);
+    assert(!tick() && !view.unsaved);
+    assert(view.preview.keys.size() == 1 && request(view.preview.handle, 1, 0) == .61f);
+    assert(readConfig(files, gear).equipment == saved);
+    std::puts("PASS T05/T06 controlled and restoring deferred, migrated 0.61 survives failed query, only missing key reapplied, retained/rejected/local reload and stale edit, JSON isolated");
+    checkManual(dir / "manual", preview.api);
 }

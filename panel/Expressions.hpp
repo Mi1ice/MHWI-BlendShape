@@ -1,7 +1,9 @@
 #pragma once
 #include "../facial_expression/execution/Session.hpp"
 #include "EquipmentClient.hpp"
+#include <deque>
 #include <functional>
+#include <mutex>
 
 namespace morphgui {
 namespace execution = facial_expression::execution;
@@ -21,7 +23,9 @@ struct Expressions {
     Installation installation{Installation::Pending};
     bool enabled{}, enumerate{}, measure{};
     HANDLE wake{};
-    std::vector<std::function<void()>> commands;
+    using Lock = std::unique_lock<std::recursive_mutex>;
+    using Command = std::function<void(Lock&)>;
+    std::deque<Command> commands;
 
     using Timing = execution::Timing;
     using Clock = Timing::Clock;
@@ -63,6 +67,10 @@ struct Expressions {
     double seconds{};
 
     void post(std::function<void()> command) {
+        post([command = std::move(command)](Lock&) { command(); });
+    }
+
+    void post(Command command) {
         commands.push_back(std::move(command));
         if (wake) SetEvent(wake);
     }
@@ -93,15 +101,28 @@ struct Expressions {
     }
 
     template<class Capture, class Sample>
-    bool update(const panel::EquipmentApi& api, Capture& capture, Sample& sample, bool available) {
+    bool update(const panel::EquipmentApi& api, Capture& capture, Sample& sample, bool available, Lock& lock) {
         if (!session) session.emplace(execution::EquipmentApi{
             api.snapshot, api.wear, api.mesh, api.status, api.name, api.weight, api.write});
         if (available) {
-            for (auto& command : commands) command();
+            // Preflight can outlast the active polling interval. Finish the current
+            // command atomically, then let the worker refresh before draining more.
+            if (!commands.empty()) {
+                const auto until = Clock::now() + std::chrono::milliseconds(8);
+                for (auto left = commands.size(); left; --left) {
+                    auto command = std::move(commands.front());
+                    commands.pop_front();
+                    command(lock);
+                    if (Clock::now() >= until) break;
+                }
+                if (!commands.empty() && wake) SetEvent(wake);
+            }
             if (enumerate) catalogue(api);
-        } else enable(false);
+        } else {
+            commands.clear();
+            enable(false);
+        }
         if (!api.snapshot && enabled) enable(false);
-        commands.clear();
         enumerate = false;
         const auto begin = measure ? Timing::Clock::now() : Timing::Clock::time_point{};
         session->Update(capture, sample, measure ? &counters : nullptr);

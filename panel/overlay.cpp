@@ -252,8 +252,8 @@ bool Install(HINSTANCE module){
 }
 void RunExpressions(const std::filesystem::path& game) {
     panel::config::Files files{game};
-    panel::config::Configuration configuration;
     auto& view = state->renderer.view;
+    auto& configuration = view.configuration;
     auto& expressions = view.expressions;
     using Installation = Expressions::Installation;
     DWORD delay = 0;
@@ -271,16 +271,12 @@ void RunExpressions(const std::filesystem::path& game) {
         }
         configuration.flush(files, GetTickCount64());
         configuration.discover(files, GetTickCount64(), view.preview.api.snapshot, [](const auto&) {});
-        auto diagnostic = configuration.diagnostic();
         {
-            std::scoped_lock lock(state->input.gui);
+            Expressions::Lock lock(state->input.gui);
             const bool available = state->input.available.load();
-            view.connected = true;
-            view.configurationError = std::move(diagnostic);
-            const bool active = expressions.update(view.preview.api, state->capture, state->sample, available);
-            if (available && view.refresh) view.refreshPreview();
+            const bool active = view.update(lock, state->capture, state->sample, available);
             if (!available && !active) return;
-            delay = std::exchange(view.reloaded, false) ? 0 : configuration.delay(GetTickCount64(), active);
+            delay = configuration.delay(GetTickCount64(), active);
             const bool eligible = expressions.session->Last().status.has_value();
             install = expressions.installation == Installation::Pending && eligible;
             if (expressions.installation == Installation::CreateFailed)

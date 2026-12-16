@@ -81,11 +81,14 @@ struct Consumer {
         ++visibilityCalls;
         hidden[id.file] = hide;
     }
-    std::optional<std::set<Key>> resolve(const Identity& id, const Equipment&) {
+    Directory resolve(const Identity& id, const Equipment& data) {
         CHECK(target == id.target);
         ++enumerations;
-        if (queryFailed) return {};
-        return available;
+        Directory keys;
+        if (queryFailed) {
+            for (const auto& item : data.manual) keys.uncertain.insert(item.first.first);
+        } else keys.available = available;
+        return keys;
     }
     Error baseline(const Identity& id, uint32_t mesh, const std::map<Key, float>& group) {
         CHECK(target == id.target && !group.empty());

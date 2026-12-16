@@ -1,7 +1,9 @@
 #pragma once
 #include "Style.hpp"
 #include "preview.h"
+#include "Manual.hpp"
 #include "ExpressionView.hpp"
+#include <imgui_internal.h>
 #include <cmath>
 #include <iterator>
 
@@ -22,9 +24,12 @@ struct View {
     panel::Preview preview;
     Expressions expressions;
     MHWI_EquipmentInfo info{};
-    uint64_t wear{};
+    uint64_t wear{}, targetId{};
+    cfg::Configuration configuration; // Worker only, including while the GUI lock is released.
+    size_t unsaved{};
+    std::optional<cfg::File> failedSave;
     std::vector<uint32_t> counts;
-    struct Weight { float value{}; bool mixed{}; };
+    struct Weight { float value{}; bool mixed{}, waiting{}; };
     std::vector<std::optional<Weight>> weights;
     char search[256]{};
     std::vector<uint32_t> filtered;
@@ -33,7 +38,7 @@ struct View {
     bool refresh{};
     uint32_t part = MHWI_BODY, mesh = panel::allMeshes;
     bool connected = false;
-    bool incompatible{}, reloaded{};
+    bool incompatible{};
     std::string configurationError;
     const char* notice = "";
     ui::Tone tone = ui::Tone::Muted;
@@ -67,44 +72,153 @@ struct View {
         return false;
     }
 
-    void edit(uint32_t index, float weight) {
+    cfg::Identity identity() const { return {{part, info.model_path}, targetId, wear, preview.handle}; }
+
+    bool selected(const cfg::Identity& id, uint32_t ordinal) const {
+        const auto* slot = configuration.current(id.file.part);
+        return slot && slot->id == id && identity() == id && info.generation == id.generation &&
+            mesh == ordinal && preview.ordinal == ordinal;
+    }
+
+    bool current(const cfg::Identity& id) const {
+        MHWI_CharacterSnapshot live{};
+        const auto slot = id.file.part;
+        return preview.api.snapshot(&live) && live.player_address && live.target_id == id.target &&
+            live.wear[slot] == id.wear && live.equipment[slot].generation == id.generation &&
+            live.equipment[slot].model_path == id.file.model;
+    }
+
+    void stale() {
+        message("选择已过期，请重新选择目标。", ui::Tone::Warning, 0);
+    }
+
+    bool waiting(const panel::Preview::Key& row) const {
+        const auto* slot = configuration.current(part);
+        if (!slot || !slot->ready() || !row.unique()) return true;
+        for (const auto& member : row.members)
+            if (slot->waiting({member.mesh, row.name})) return true;
+        return false;
+    }
+
+    uint64_t sliderGesture{};
+    float sliderInput{};
+
+    struct Edit {
+        View* view;
+        cfg::Identity id;
+        uint32_t ordinal, index;
+        panel::Preview::Key row;
+        float weight;
+        bool final;
+        uint64_t gesture;
+
+        void operator()(Expressions::Lock& lock) const {
+            view->submit(lock, id, ordinal, index, row, weight, final);
+        }
+    };
+
+    void edit(uint32_t index, float weight, bool final = false, uint64_t gesture = 0) {
         if (!std::isfinite(weight) || weight < 0 || weight > 1) {
             message("请输入 0 到 1 之间的权重。", ui::Tone::Warning, preview.handle);
             return;
         }
-        const auto handle = preview.handle;
-        expressions.post([this, handle, slot = part, ordinal = mesh, index, weight] {
-            const auto current = preview.api.wear(handle);
-            if (!current || current != wear || handle != preview.handle || handle != info.generation || part != slot ||
-                mesh != ordinal || preview.ordinal != ordinal) {
-                message("选择已过期，请重新选择目标。", ui::Tone::Warning, 0);
+        const auto& row = preview.keys.at(index);
+        const auto id = identity();
+        // The worker pops before preflight. Only the unstarted tail can still change.
+        if (gesture && !final && !expressions.commands.empty()) {
+            auto* tail = expressions.commands.back().target<Edit>();
+            if (tail && !tail->final && tail->gesture == gesture && tail->id == id &&
+                tail->ordinal == mesh && tail->index == index && tail->row == row) {
+                tail->weight = weight;
                 return;
             }
-            if (controlled(index)) {
-                message("自动控制或待恢复中，无法手动编辑。", ui::Tone::Warning, handle);
-                return;
-            }
-            const auto result = preview.set(index, weight);
-            if (result == MHWI_GROUP_ACCEPTED) notice = "";
-            else message(result == MHWI_GROUP_STALE ? "选择已过期，请重新选择目标。" : "运行时拒绝了这次调权。",
-                         ui::Tone::Warning, result == MHWI_GROUP_STALE ? 0 : handle);
+        }
+        expressions.post(Edit{this, id, mesh, index, row, weight, final, gesture});
+    }
+
+    void submit(Expressions::Lock& lock, const cfg::Identity& id, uint32_t ordinal, uint32_t index,
+                const panel::Preview::Key& row, float weight, bool final) {
+        auto valid = [&] {
+            return selected(id, ordinal) && index < preview.keys.size() && preview.keys[index] == row;
+        };
+        if (!valid()) { stale(); return; }
+        if (controlled(index) || waiting(row)) {
+            message(controlled(index) ? "自动控制或待恢复中，无法手动编辑。" : "等待手动基线或唯一键名。",
+                    ui::Tone::Warning, id.generation);
+            return;
+        }
+        lock.unlock();
+        auto next = configuration.current(id.file.part)->value.equipment;
+        for (const auto& member : row.members) next.manual[{member.mesh, row.name}] = weight;
+        const auto result = configuration.edit(id, std::move(next), GetTickCount64(), final, [&] {
+            std::scoped_lock guard(*lock.mutex());
+            if (!valid() || !current(id)) return cfg::Error::Stale;
+            if (controlled(index) || waiting(row)) return cfg::Error::Unavailable;
+            return groupResult(preview.set(index, weight));
         });
+        lock.lock();
+        if (result == cfg::Error::None) notice = "";
+        else if (result == cfg::Error::Stale) { configuration.invalidate(); stale(); }
+        else message(result == cfg::Error::Rejected ? "运行时拒绝了这次调权。" : cfg::message(result),
+                     ui::Tone::Warning, id.generation);
+    }
+
+    void finishEdit() {
+        expressions.post([this, file = identity().file] { configuration.prioritize(file); });
+    }
+
+    void reload() {
+        expressions.post([this, id = identity(), ordinal = mesh] {
+            if (ordinal == panel::allMeshes || !selected(id, ordinal)) { stale(); return; }
+            if (!current(id)) { configuration.invalidate(); stale(); return; }
+            const int result = preview.reload();
+            if (result == MHWI_PREVIEW_LOADED || result == MHWI_PREVIEW_REJECTED) configuration.invalidate();
+            MHWI_EquipmentInfo live{};
+            if (!preview.api.at(part, &live) || preview.api.wear(live.generation) != id.wear ||
+                live.model_path != id.file.model) { stale(); return; }
+            message(reloadMessage(result), result == MHWI_PREVIEW_LOADED ? ui::Tone::Success : ui::Tone::Warning,
+                    live.generation);
+        });
+    }
+
+    template<class Capture, class Sample>
+    bool update(Expressions::Lock& lock, Capture& capture, Sample& sample, bool available) {
+        connected = true;
+        if (available) {
+            Manual manual{preview.api, expressions.session};
+            configuration.apply(manual, GetTickCount64());
+        }
+        const bool active = expressions.update(preview.api, capture, sample, available, lock);
+        if (available && refresh) refreshPreview();
+        configurationError = configuration.diagnostic();
+        unsaved = configuration.unsaved().size();
+        failedSave.reset();
+        for (const auto& [file, item] : configuration.unsaved()) {
+            if (item.write.error == cfg::Error::None) continue;
+            failedSave = file;
+            configurationError = file.model + " 未保存。" + cfg::message(item.write.error);
+            break;
+        }
+        return active;
     }
 
     // Called by the worker after control changes. Read only the visible range.
     void refreshPreview() {
         refresh = false;
         info = {};
-        if (!preview.api.at(part, &info) || !info.model_path[0] || !info.mesh_count) return;
+        const auto* slot = configuration.current(part);
+        if (!slot) return;
+        info = configuration.snapshot()->equipment[part];
+        if (!info.mesh_count) return;
+        targetId = slot->id.target;
+        wear = slot->id.wear;
         if (mesh >= info.mesh_count) mesh = panel::allMeshes;
-        if (preview.handle != info.generation) {
-            counts.resize(info.mesh_count);
-            for (uint32_t i = 0; i < info.mesh_count; ++i)
-                if (!preview.api.mesh(info.generation, i, &counts[i])) { info = {}; return; }
-            wear = preview.api.wear(info.generation);
-            if (!wear) { info = {}; return; }
-        }
         if (preview.handle != info.generation || preview.ordinal != mesh) {
+            counts.resize(info.mesh_count);
+            for (uint32_t i = 0; i < info.mesh_count; ++i) {
+                if (preview.handle == info.generation && counts[i] != UINT32_MAX) continue;
+                if (!preview.api.mesh(info.generation, i, &counts[i])) counts[i] = UINT32_MAX;
+            }
             if (!preview.select(info, mesh)) return;
             weights.assign(preview.keys.size(), {});
             filterKeys();
@@ -116,6 +230,7 @@ struct View {
         for (uint32_t row = first; row < limit && row < filtered.size(); ++row) {
             const auto i = filtered[row];
             Weight value;
+            value.waiting = waiting(preview.keys[i]);
             if (preview.read(i, value.value, &value.mixed)) weights[i] = value;
             else weights[i].reset();
         }
@@ -152,25 +267,36 @@ struct View {
             ImGui::AlignTextToFramePadding();
             ui::Line(preview.keys[i].name.c_str());
             ImGui::TableSetColumnIndex(1);
-            if (controlled(i)) {
-                ImGui::TextDisabled("自动控制 / 待恢复");
+            if (controlled(i) || (weights[i] && weights[i]->waiting)) {
+                ImGui::TextDisabled("%s", controlled(i) ? "自动控制 / 待恢复" : "等待基线 / 唯一键名");
                 if (weights[i]) {
                     ImGui::SameLine();
                     if (weights[i]->mixed) ImGui::TextDisabled("多值");
                     else ImGui::Text("%.4f", weights[i]->value);
                 }
             } else if (weights[i]) {
-                float value = weights[i]->value;
+                // Worker readback can lag behind a drag, even when it returns to its starting value.
+                const auto slider = ImGui::GetID("##slider");
+                float value = ImGui::GetActiveID() == slider ? sliderInput : weights[i]->value;
                 const bool mixed = weights[i]->mixed;
                 ImGui::SetNextItemWidth(beside ? width - field - ImGui::GetStyle().ItemInnerSpacing.x : width);
-                if (ImGui::SliderFloat("##slider", &value, 0, 1, mixed ? "多值" : "", ImGuiSliderFlags_AlwaysClamp |
-                    ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_NoInput) ||
-                    (mixed && ImGui::IsItemClicked())) edit(i, value);
+                bool changed = ImGui::SliderFloat("##slider", &value, 0, 1, mixed ? "多值" : "", ImGuiSliderFlags_AlwaysClamp |
+                    ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_NoInput);
+                if (!changed && mixed && ImGui::IsItemClicked() && ImGui::IsItemActive()) {
+                    ImGui::MarkItemEdited(slider); // The other members changed. Preserve the release notification.
+                    changed = true;
+                }
+                if (ImGui::IsItemActivated()) ++sliderGesture;
+                if (ImGui::IsItemActive()) sliderInput = value;
+                const bool dragging = ImGui::IsItemActive() && ImGui::GetCurrentContext()->ActiveIdSource == ImGuiInputSource_Mouse;
+                if (changed) edit(i, value, false, dragging ? sliderGesture : 0);
+                if (ImGui::IsItemDeactivatedAfterEdit()) finishEdit();
+                value = weights[i]->value;
                 if (beside) ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
                 ImGui::SetNextItemWidth(beside ? field : width);
                 ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
                 if (ImGui::InputFloat("##weight", &value, 0, 0, "%.7g", ImGuiInputTextFlags_EnterReturnsTrue))
-                    edit(i, value);
+                    edit(i, value, true);
                 ImGui::PopItemFlag();
             } else ui::Line("等待读取", ui::Tone::Muted);
             ImGui::PopID();
@@ -187,6 +313,14 @@ struct View {
             return;
         }
         if (!configurationError.empty()) ui::Line(configurationError.c_str(), ui::Tone::Warning);
+        if (unsaved) {
+            ImGui::Text("待保存配置 %zu", unsaved);
+            if (failedSave) {
+                ImGui::SameLine();
+                if (ImGui::Button("重试保存"))
+                    expressions.post([this, file = *failedSave] { configuration.retry(file); });
+            }
+        }
         if (!ImGui::BeginTabBar("panel-tabs")) return;
         if (ImGui::BeginTabItem("装备形态键")) {
             refresh = true;
@@ -227,7 +361,8 @@ struct View {
         if (ImGui::BeginCombo("LOD 0 子网格", all ? "全部子网格" : std::to_string(mesh).c_str())) {
             if (ImGui::Selectable("全部子网格", all)) { mesh = panel::allMeshes; notice = ""; }
             for (uint32_t i = 0; i < info.mesh_count; ++i) {
-                const std::string label = std::to_string(i) + "   (" + std::to_string(counts[i]) + " 个键)";
+                const std::string label = std::to_string(i) + (counts[i] == UINT32_MAX ?
+                    "   (待查询)" : "   (" + std::to_string(counts[i]) + " 个键)");
                 if (ImGui::Selectable(label.c_str(), i == mesh)) { mesh = i; notice = ""; }
             }
             ImGui::EndCombo();
@@ -243,16 +378,7 @@ struct View {
         }
         const auto width = ImGui::GetContentRegionAvail().x;
         ImGui::BeginDisabled(all);
-        if (ImGui::Button("重载当前子网格")) {
-            expressions.post([this, handle = preview.handle, ordinal = mesh, slot = part] {
-                const int result = preview.api.reload(handle, ordinal);
-                reloaded = reloaded || result == MHWI_PREVIEW_LOADED;
-                MHWI_EquipmentInfo current{};
-                if (slot != part || ordinal != mesh || !preview.api.at(slot, &current)) return;
-                message(reloadMessage(result), result == MHWI_PREVIEW_LOADED ? ui::Tone::Success : ui::Tone::Warning,
-                        current.generation);
-            });
-        }
+        if (ImGui::Button("重载当前子网格")) reload();
         ImGui::EndDisabled();
         if (all && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("请先选择要重载的子网格");

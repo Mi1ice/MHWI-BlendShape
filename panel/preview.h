@@ -6,10 +6,17 @@ namespace panel {
 inline constexpr uint32_t allMeshes = UINT32_MAX;
 
 struct Preview {
-    struct Member { uint32_t mesh, key; };
+    struct Member { uint32_t mesh, key; bool operator==(const Member&) const = default; };
     struct Key {
         std::string name;
         std::vector<Member> members;
+        bool operator==(const Key&) const = default;
+
+        bool unique() const {
+            for (size_t i = 1; i < members.size(); ++i)
+                if (members[i - 1].mesh == members[i].mesh) return false;
+            return !members.empty();
+        }
     };
 
     EquipmentApi api;
