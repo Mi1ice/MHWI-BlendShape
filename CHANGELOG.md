@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- [Panel](panel/README.md) 按装备模型自动保存手动权重、自动表情绑定及脸发显隐设置，换回装备、重新读档和重启后可自动恢复。自动表情总开关单独保存。
+- FaceHairToggle 已并入「脸发显隐」页，停止独立 DLL 发布，取消 Ctrl+H。升级前请将旧插件及改名副本移出加载目录。[迁移说明](panel/README.md#脸发显隐与旧版迁移)
+
 - Runtime 与自动表情共用当前角色。普通和画廊选档支持驱动唯一开启 Draw 的预览角色。修正合法零值被提前拒绝的问题，同次在线转离线后可自动重新接管，手动权重可能归零。[实测范围与保留项](facial_expression/README.md#共用角色选择验收)
 - 新增 [`MHWI_GetCharacterSnapshot`](docs/API.md)（@23），一次取得角色代号、地址和五槽装备。既有装备导出保持兼容。使用自动表情时请同时更新 Runtime 与 Panel。独立宿主需改用快照查询并显式提供采集目标。
 

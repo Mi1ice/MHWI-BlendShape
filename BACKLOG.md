@@ -30,14 +30,20 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 
 ## 面板的开发与跟踪事项
 
+2026-12-16，负责人通过 [PR-006 简化实机验收](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md)，[Panel Refactoring 全部六单](../MHWI-BlendShapeResearch/docs/task/PanelRefactoring/Panel.md)已关闭。保留 P5 实现、自动保存及显隐参数（发现 50 ms、续期 16 ms、有效期 100 ms）。以下两项现场问题独立跟踪，不追加本轮测试或专项优化。
+
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
 | P1 | Closed | **面板直接绑定。** 勾选目标键即授权驱动。[CS-EXP-003](../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-003.md) | 已通过 ImGui 离线回归。 |
+| P2 | Open | **长列表滚到底部卡顿。** P5 头部 004 使用全部子网格，搜索为空时拉到底部出现卡顿，截图显示 10 FPS。搜索 `blink_L` 后恢复流畅。持续时间和原因未确认。[现场记录](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#操作体验与已知现象) | 可先用搜索缩小列表。若影响日常调权，再按实际装备和滚动位置评估。 |
+| P2 | Open | **集会区域菜单预览脸部重叠。** 在「移动至集会区域」预览中，原生脸与自制脸重叠，面板提示角色快照暂不可用、没有有效穿戴。选择存档和进入主存档后显示正常。[场景对照](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#集会区域菜单预览) | 需要支持该预览，或同类问题影响主存档时，再核对角色识别与显隐范围。 |
 | P2 | Open | **TR-09 · 面板呈现队列。** 更换呈现队列后，面板可能继续向旧队列提交。受测设置中尚无触发记录。[技术审查](../MHWI-BlendShapeResearch/docs/review/post-compatibility-technical-review.md) | 在支持的设置下切换显示配置并能复现面板故障时，记录设置并核对队列是否更换。 |
-| P3 | Deferred | **Panel 手动保存机制。** 当前沿用自动合并保存、拖动结束及换装优先保存和失败重试。[PR-003 性能修订](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-003-implementation.md) | Panel 重构完成后再评估是否需要手动保存。本轮仅登记。 |
+| P3 | Deferred | **Panel 手动保存机制。** 当前沿用自动合并保存、拖动结束及换装优先保存和失败重试。[PR-003 性能修订](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-003-implementation.md) | 本轮保留自动保存。出现明确的手动保存需求时再评估。 |
 | P3 | Deferred | **UX-03 · 面板独立发展。** 当前面板用于公开 API 测试。[面板说明](panel/README.md) | 功能扩展和界面改进待有具体使用需求时单独排期。影响现有测试功能的故障按实际影响跟踪。 |
 
 ## 自动表情开发与跟踪事项
+
+[PR-006 性能观察](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#pr-exp-006d--性能对照)中，两版空闲均为 180–190 FPS。正常嘴部驱动时 P0 为 180–190 FPS，P5 为 170–180 FPS，均无明显卡顿。约 10 FPS 的区间差异仅作记录，尚不能确定固定开销或归因。
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
