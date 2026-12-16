@@ -275,8 +275,8 @@ void RunExpressions(const std::filesystem::path& game) {
             Expressions::Lock lock(state->input.gui);
             const bool available = state->input.available.load();
             const bool active = view.update(lock, state->capture, state->sample, available);
-            if (!available && !active) return;
-            delay = configuration.delay(GetTickCount64(), active);
+            if (!available && !expressions.session->HasControl()) return;
+            delay = configuration.delay(GetTickCount64(), active, expressions.session->NextRestore());
             const bool eligible = expressions.session->Last().status.has_value();
             install = expressions.installation == Installation::Pending && eligible;
             if (expressions.installation == Installation::CreateFailed)
@@ -290,6 +290,7 @@ void RunExpressions(const std::filesystem::path& game) {
             const bool installed = state->capture.Install(image, &createFailed);
             std::scoped_lock lock(state->input.gui);
             expressions.finishInstall(installed, createFailed, Expressions::Clock::now());
+            delay = 0;
         }
     }
 }

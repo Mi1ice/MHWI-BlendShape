@@ -80,7 +80,9 @@ struct View {
             mesh == ordinal && preview.ordinal == ordinal;
     }
 
-    bool current(const cfg::Identity& id) const {
+    bool recheck{};
+    bool current(const cfg::Identity& id) {
+        recheck = true;
         MHWI_CharacterSnapshot live{};
         const auto slot = id.file.part;
         return preview.api.snapshot(&live) && live.player_address && live.target_id == id.target &&
@@ -167,6 +169,66 @@ struct View {
         expressions.post([this, file = identity().file] { configuration.prioritize(file); });
     }
 
+    void automatic(bool on) {
+        expressions.post([this, on](Expressions::Lock& lock) {
+            if (configuration.automatic() == on) return;
+            lock.unlock();
+            const auto result = configuration.setAutomatic(on, GetTickCount64(), [&] {
+                std::scoped_lock guard(*lock.mutex());
+                // A later enable in this same drain cannot cancel this stop.
+                expressions.session->Enable(on);
+                return cfg::Error::None;
+            });
+            lock.lock();
+            expressions.error = result;
+        });
+    }
+
+    void binding(cfg::Identity id, cfg::Key key, cfg::Rule rule, bool select) {
+        const mapping::Target target{id.file.part, key.first, id.file.model, key.second};
+        const auto revision = expressions.session->Revision(target);
+        expressions.post([this, id, key, rule, select, target, revision](Expressions::Lock& lock) {
+            const auto* slot = configuration.current(id.file.part);
+            if (!slot || slot->id != id || !slot->ready()) {
+                expressions.error = cfg::Error::Stale;
+                return;
+            }
+            const auto& bindings = slot->value.equipment.bindings;
+            const auto it = bindings.find(key);
+            if (select) {
+                mapping::Profile check;
+                if (it != bindings.end()) check.Bind({target, it->second});
+                const auto result = check.Bind({target, rule});
+                if (result != mapping::BindResult::Added) {
+                    expressions.error = result == mapping::BindResult::Duplicate ? cfg::Error::None : cfg::Error::Rejected;
+                    return;
+                }
+            } else if (it == bindings.end() || it->second != rule ||
+                       expressions.session->Revision(target) != revision) {
+                expressions.error = cfg::Error::Stale;
+                return;
+            }
+            lock.unlock();
+            auto next = slot->value.equipment;
+            if (select) next.bindings.emplace(key, rule);
+            else next.bindings.erase(key);
+            const auto result = configuration.edit(id, std::move(next), GetTickCount64(), true, [&] {
+                std::scoped_lock guard(*lock.mutex());
+                if (!current(id)) return cfg::Error::Stale;
+                if (select) {
+                    std::vector<std::string> names;
+                    uint32_t status{};
+                    if (!preview.api.status(id.generation, key.first, &status) || status != MHWI_DATA_LOADED ||
+                        !panel::readEquipmentNames(preview.api, id.generation, key.first, names) ||
+                        std::ranges::count(names, key.second) != 1) return cfg::Error::Unavailable;
+                } else if (!expressions.session->Unbind(target)) return cfg::Error::Stale;
+                return cfg::Error::None;
+            });
+            lock.lock();
+            expressions.error = result;
+        });
+    }
+
     void reload() {
         expressions.post([this, id = identity(), ordinal = mesh] {
             if (ordinal == panel::allMeshes || !selected(id, ordinal)) { stale(); return; }
@@ -184,11 +246,25 @@ struct View {
     template<class Capture, class Sample>
     bool update(Expressions::Lock& lock, Capture& capture, Sample& sample, bool available) {
         connected = true;
-        if (available) {
-            Manual manual{preview.api, expressions.session};
+        auto& session = expressions.session;
+        const auto& api = preview.api;
+        if (!session) session.emplace(execution::EquipmentApi{
+            api.snapshot, api.wear, api.mesh, api.status, api.name, api.weight, api.write});
+        Manual manual{api, session, available};
+        auto sync = [&] {
+            if (recheck) {
+                configuration.recheck(api.snapshot);
+                recheck = false;
+            }
+            expressions.enabled = configuration.automatic();
+            session->Enable(available && expressions.enabled);
             configuration.apply(manual, GetTickCount64());
-        }
-        const bool active = expressions.update(preview.api, capture, sample, available, lock);
+        };
+        sync();
+        if (available) expressions.drain(lock, sync);
+        else expressions.commands.clear();
+        expressions.catalogue(api, configuration);
+        const bool active = expressions.update(capture, sample, GetTickCount64());
         if (available && refresh) refreshPreview();
         configurationError = configuration.diagnostic();
         unsaved = configuration.unsaved().size();
@@ -196,7 +272,8 @@ struct View {
         for (const auto& [file, item] : configuration.unsaved()) {
             if (item.write.error == cfg::Error::None) continue;
             failedSave = file;
-            configurationError = file.model + " 未保存。" + cfg::message(item.write.error);
+            const auto path = file == cfg::preferences ? "nativePC/plugins/MHWI-BlendShape-Panel.json" : file.model;
+            configurationError = path + " 未保存。" + cfg::message(item.write.error);
             break;
         }
         return active;
@@ -328,7 +405,7 @@ struct View {
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("自动表情")) {
-            expressionPage(expressions);
+            expressionPage(*this);
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();

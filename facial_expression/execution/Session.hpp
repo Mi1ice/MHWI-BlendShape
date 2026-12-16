@@ -39,12 +39,17 @@ class Session {
         std::optional<float> original;
         float applied = -1;
         mapping::Result mapped{};
-        bool readFailed{}, writeFailed{};
+        bool readFailed{}, writeFailed{}, authorized{true};
+        bool attempted{};
+        unsigned failures{};
+        uint64_t retryAt{}, revision{};
 
         void Stop() { if (original) restoring = true; }
         void Release() {
             original.reset();
             restoring = false;
+            failures = 0;
+            retryAt = 0;
             applied = -1;
             readFailed = writeFailed = false;
         }
@@ -58,6 +63,7 @@ class Session {
         uint64_t handle{}, wear{};
         std::vector<Mesh> meshes;
         bool isolate{};
+        int64_t since{};
     };
     struct Pending {
         Entry* entry;
@@ -73,7 +79,8 @@ class Session {
     semantic::Request request{};
     semantic::GeometryRequest need{};
     bool enabled{}, dirty{}, hasSource{};
-    uint64_t seen{};
+    uint64_t seen{}, now{}, revision{};
+    bool verified{};
     native::Selection owner{};
     native::FaceIdentity source{};
     native::AppearanceContext appearance{};
@@ -147,7 +154,6 @@ class Session {
     }
 
     bool Refresh() {
-        bool any = false;
         std::array<bool, MHWI_EQUIPMENT_SLOTS> checked{};
         MHWI_CharacterSnapshot snapshot{};
         if (api.snapshot && api.snapshot(&snapshot)) {
@@ -181,7 +187,14 @@ class Session {
                 for (auto& mesh : slot.meshes) mesh.attempted = false;
             }
             Resolve(e, slot, current);
-            const bool allowed = enabled && e.selected && e.handle;
+        }
+        return Activate();
+    }
+
+    bool Activate() {
+        bool any = false;
+        for (auto& e : entries) {
+            const bool allowed = enabled && e.selected && e.authorized && e.handle;
             if (!allowed) e.Stop();
             const bool active = allowed && !e.restoring;
             if (!active || !e.active) e.mapped = {};
@@ -236,7 +249,7 @@ class Session {
             if (part >= slots.size()) return;
             const auto removed = std::erase_if(pending, [&](const Pending& p) {
                 if (p.entry->binding.target.part != part) return false;
-                if (result == MHWI_GROUP_STALE) p.entry->handle = 0;
+                if (result == MHWI_GROUP_STALE && !verified) p.entry->handle = 0;
                 return true;
             });
             if (!removed) return;
@@ -244,10 +257,12 @@ class Session {
         }
     }
 
-    void Apply(const semantic::Signals* signals) {
+    void Apply(const semantic::Signals* signals, int64_t sampleTicks = 0) {
         bool changed = false;
         for (auto& e : entries) {
-            if (!e.handle) continue;
+            if (!e.handle || (e.restoring && (e.attempted || now < e.retryAt))) continue;
+            if (signals && e.active && !e.restoring &&
+                sampleTicks < slots[e.binding.target.part].since) continue;
             const auto mesh = e.binding.target.mesh;
             float value{};
             if (signals && e.active) {
@@ -265,7 +280,10 @@ class Session {
                 e.readFailed = !api.weight(e.handle, mesh, e.key, &original);
                 if (e.readFailed) continue;
             }
-            if (e.restoring) value = original;
+            if (e.restoring) {
+                value = original;
+                e.attempted = true;
+            }
             changed |= e.restoring || e.applied != value;
             pending.push_back({&e, {e.handle, mesh, e.key, value}, original});
         }
@@ -311,6 +329,11 @@ public:
         return result;
     }
 
+    uint64_t Revision(const mapping::Target& target) {
+        const auto it = Find(target);
+        return it != entries.end() && it->selected ? it->revision : 0;
+    }
+
     bool Unbind(const mapping::Target& target) {
         auto it = Find(target);
         if (it == entries.end() || !it->selected) return false;
@@ -337,6 +360,115 @@ public:
         return std::any_of(entries.begin(), entries.end(), [](const Entry& e) { return e.original.has_value(); });
     }
 
+    // Panel discovery precedes manual baselines. Unknown identity suspends
+    // writes but cannot retire a control record.
+    void Select(const MHWI_CharacterSnapshot* snapshot, int64_t ticks) {
+        verified = snapshot != nullptr;
+        if (!snapshot) {
+            StopAll();
+            for (auto& e : entries) {
+                e.active = false;
+                e.retryAt = 0;
+            }
+            for (auto& slot : slots) slot.since = ticks;
+            dirty = true;
+            return;
+        }
+        const native::Selection current{snapshot->target_id, snapshot->player_address};
+        if (current != owner) {
+            entries.clear();
+            slots = {};
+            owner = current;
+            hasSource = false;
+            dirty = true;
+        }
+        for (uint32_t part = 0; part < slots.size(); ++part) {
+            auto& slot = slots[part];
+            const auto& info = snapshot->equipment[part];
+            const auto wear = snapshot->wear[part];
+            const auto handle = wear && info.model_path[0] ? info.generation : 0;
+            if (slot.handle == handle && (!handle || slot.wear == wear)) continue;
+            if (handle && slot.wear != wear) {
+                std::erase_if(entries, [part](const Entry& e) { return e.binding.target.part == part; });
+                dirty = true;
+                slot = {};
+                slot.wear = wear;
+            }
+            if (!slot.handle) slot.since = ticks;
+            slot.handle = handle;
+            for (auto& e : entries) if (e.binding.target.part == part) {
+                e.handle = 0;
+                e.applied = -1;
+                e.retryAt = 0;
+                if (!handle) e.Stop();
+            }
+        }
+    }
+
+    // One result per configured or still controlled target, from the same
+    // name directory used to submit manual requests.
+    void ResolveBinding(mapping::Binding binding, bool selected, bool authorized,
+                        std::optional<uint32_t> index, bool uncertain) {
+        auto it = Find(binding.target);
+        const bool added = selected && (it == entries.end() || !it->selected || it->binding.rule != binding.rule);
+        if (it == entries.end()) {
+            if (!selected) return;
+            entries.push_back({std::move(binding)});
+            it = entries.end() - 1;
+            dirty = true;
+        } else if (!selected || it->binding.rule != binding.rule) {
+            it->Stop();
+            it->binding.rule = binding.rule;
+            dirty = true;
+        }
+        auto& e = *it;
+        const auto& slot = slots[e.binding.target.part];
+        if (added) e.revision = ++revision;
+        e.wear = slot.wear;
+        e.selected = selected;
+        e.authorized = authorized;
+        e.handle = index ? slot.handle : 0;
+        e.key = index.value_or(0);
+        e.missing = !index && !uncertain ? slot.handle : 0;
+        if (e.missing) e.Release();
+    }
+
+    uint64_t NextRestore() const {
+        uint64_t next = UINT64_MAX;
+        if (verified) for (const auto& e : entries)
+            if (e.handle && e.restoring && e.retryAt > now) next = std::min(next, e.retryAt);
+        return next;
+    }
+
+    bool FastPoll() const {
+        return verified && std::ranges::any_of(entries, [&](const Entry& e) {
+            return e.handle && (e.restoring ? now >= e.retryAt : enabled && e.authorized && e.selected);
+        });
+    }
+
+    template<class Capture, class PoseUpdate>
+    void UpdateSelected(Capture& capture, PoseUpdate& update, uint64_t time, Timing* counters = nullptr) {
+        timing = counters;
+        now = time;
+        if (!verified) {
+            capture.SetTarget({});
+            diagnostics = {};
+            return;
+        }
+        const bool active = Activate();
+        bool restore = false;
+        for (auto& e : entries) {
+            e.attempted = false;
+            restore |= e.restoring && e.handle && now >= e.retryAt;
+        }
+        // Finish outstanding restores before sampling. A reauthorized key
+        // can first become active on the next update, with a new readback.
+        if (restore && active) Apply(nullptr);
+        Run(capture, update, active);
+        for (auto& e : entries)
+            if (e.restoring && e.attempted && ++e.failures >= 4) e.retryAt = now + 250;
+    }
+
     // One capture instance per session. The caller owns the PoseUpdate scratch.
     template<class Capture, class PoseUpdate>
     void Update(Capture& capture, PoseUpdate& update, Timing* counters = nullptr) {
@@ -346,7 +478,13 @@ public:
             diagnostics = {};
             return;
         }
-        const bool active = Refresh();
+        for (auto& e : entries) e.attempted = false;
+        Run(capture, update, Refresh());
+    }
+
+private:
+    template<class Capture, class PoseUpdate>
+    void Run(Capture& capture, PoseUpdate& update, bool active) {
         capture.SetTarget(active ? owner : native::Selection{});
         if (!active) {
             diagnostics = {};
@@ -385,7 +523,7 @@ public:
             timing->evaluate += Timing::Clock::now() - evaluation;
             ++timing->samples;
         }
-        Apply(&diagnostics.signals);
+        Apply(&diagnostics.signals, sample.ticks);
     }
 };
 

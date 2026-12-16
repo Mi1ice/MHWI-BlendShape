@@ -189,12 +189,16 @@ public:
 
     template<class Storage>
     void flush(Storage& files, Tick now) {
-        for (auto it = pending.begin(); it != pending.end();) {
-            const auto& [file, item] = *it++;
-            if (item.write.due > now) continue;
+        auto save = [&](const File& file, const Pending& item) {
+            if (item.write.due > now) return;
             const auto sent = item;
             const auto error = files.save(file, sent.original, sent.bytes);
             acknowledge(file, sent, error, now);
+        };
+        if (auto it = pending.find(preferences); it != pending.end()) save(preferences, it->second);
+        for (auto it = pending.begin(); it != pending.end();) {
+            const auto& [file, item] = *it++;
+            if (file != preferences) save(file, item);
         }
     }
 
@@ -241,6 +245,18 @@ public:
             if (slot.present && slot.read.due <= now) rescan = true;
     }
 
+    void recheck(decltype(&MHWI_GetCharacterSnapshot) snapshotFn) {
+        MHWI_CharacterSnapshot live{};
+        if (!snapshotFn(&live) || !live.target_id || !live.player_address) {
+            selection.reset();
+            return;
+        }
+        auto release = [](const Identity&) {};
+        select(live, release);
+        for (const auto& slot : slots)
+            if (slot.present && slot.read.due == 0) rescan = true;
+    }
+
     void invalidate() {
         selection.reset();
         rescan = true;
@@ -261,10 +277,6 @@ public:
             slot.retryAt = never;
             slot.warning.clear();
             slot.uncertain.clear();
-            if (data.manual.empty() && data.bindings.empty()) {
-                consumer.authorize(slot.id, {});
-                continue;
-            }
             auto keys = consumer.resolve(slot.id, data);
             auto stale = [&] {
                 slot.changed = true;
@@ -322,9 +334,9 @@ public:
         return {};
     }
 
-    DWORD delay(Tick now, bool active) const {
+    DWORD delay(Tick now, bool active, Tick restore = never) const {
         if (rescan) return 0;
-        Tick next = now + (active ? 8 : idleMs);
+        Tick next = std::min(restore, now + (active ? 8 : idleMs));
         next = std::min(next, global.read.due);
         if (selection) for (const auto& slot : slots)
             if (slot.present) next = std::min({next, slot.read.due, slot.retryAt});

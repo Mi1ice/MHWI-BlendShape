@@ -83,6 +83,7 @@ struct Consumer {
     }
     Directory resolve(const Identity& id, const Equipment& data) {
         CHECK(target == id.target);
+        if (data.manual.empty() && data.bindings.empty()) return {};
         ++enumerations;
         Directory keys;
         if (queryFailed) {

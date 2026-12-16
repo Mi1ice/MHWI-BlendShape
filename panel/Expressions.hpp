@@ -1,6 +1,6 @@
 #pragma once
 #include "../facial_expression/execution/Session.hpp"
-#include "EquipmentClient.hpp"
+#include "Configuration.hpp"
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -13,15 +13,17 @@ namespace native = facial_expression::native;
 
 struct Expressions {
     struct Slot {
-        uint64_t handle{}, wear{};
-        std::string model;
+        panel::config::Identity id{};
+        bool complete{};
         std::vector<std::vector<std::string>> meshes;
+        std::set<panel::config::Key> duplicates;
     };
     std::array<Slot, MHWI_EQUIPMENT_SLOTS> slots;
     std::optional<execution::Session> session;
     enum class Installation { Pending, Installing, Ready, CreateFailed, Failed };
     Installation installation{Installation::Pending};
     bool enabled{}, enumerate{}, measure{};
+    panel::config::Error error{};
     HANDLE wake{};
     using Lock = std::unique_lock<std::recursive_mutex>;
     using Command = std::function<void(Lock&)>;
@@ -75,58 +77,49 @@ struct Expressions {
         if (wake) SetEvent(wake);
     }
 
-    // Only used for the open picker. Session resolves live targets independently.
-    void catalogue(const panel::EquipmentApi& api) {
+    // Only the open picker needs names outside the configured meshes.
+    void catalogue(const panel::EquipmentApi& api, const panel::config::Configuration& config) {
         for (uint32_t part = 0; part < slots.size(); ++part) {
             auto& slot = slots[part];
-            MHWI_EquipmentInfo info{};
-            if (!api.at(part, &info)) { slot.handle = 0; continue; }
-            if (slot.handle == info.generation) continue;
-            slot.handle = 0;
-            const auto wear = api.wear(info.generation);
-            if (!wear) continue;
-            slot.wear = wear;
-            slot.model = info.model_path;
-            slot.meshes.resize(info.mesh_count);
-            uint32_t mesh = 0;
-            for (; mesh < info.mesh_count; ++mesh)
-                if (!panel::readEquipmentNames(api, info.generation, mesh, slot.meshes[mesh])) break;
-            if (mesh == info.mesh_count) slot.handle = info.generation;
+            const auto* current = config.current(part);
+            if (!current || !current->ready()) { slot = {}; continue; }
+            if (slot.id != current->id) slot = {current->id};
+            if (!enumerate || slot.complete) continue;
+            slot.meshes.resize(config.snapshot()->equipment[part].mesh_count);
+            slot.complete = true;
+            slot.duplicates.clear();
+            for (uint32_t mesh = 0; mesh < slot.meshes.size(); ++mesh) {
+                if (!panel::readEquipmentNames(api, slot.id.generation, mesh, slot.meshes[mesh])) {
+                    slot.complete = false;
+                    break;
+                }
+                std::set<std::string_view> seen;
+                for (const auto& name : slot.meshes[mesh])
+                    if (!seen.insert(name).second) slot.duplicates.emplace(mesh, name);
+            }
         }
+        enumerate = false;
     }
 
-    void enable(bool on) {
-        enabled = on;
-        session->Enable(on);
+    template<class Sync>
+    void drain(Lock& lock, Sync sync) {
+        if (commands.empty()) return;
+        const auto until = Clock::now() + std::chrono::milliseconds(8);
+        for (auto left = commands.size(); left; --left) {
+            auto command = std::move(commands.front());
+            commands.pop_front();
+            command(lock);
+            sync();
+            if (Clock::now() >= until) break;
+        }
+        if (!commands.empty() && wake) SetEvent(wake);
     }
 
     template<class Capture, class Sample>
-    bool update(const panel::EquipmentApi& api, Capture& capture, Sample& sample, bool available, Lock& lock) {
-        if (!session) session.emplace(execution::EquipmentApi{
-            api.snapshot, api.wear, api.mesh, api.status, api.name, api.weight, api.write});
-        if (available) {
-            // Preflight can outlast the active polling interval. Finish the current
-            // command atomically, then let the worker refresh before draining more.
-            if (!commands.empty()) {
-                const auto until = Clock::now() + std::chrono::milliseconds(8);
-                for (auto left = commands.size(); left; --left) {
-                    auto command = std::move(commands.front());
-                    commands.pop_front();
-                    command(lock);
-                    if (Clock::now() >= until) break;
-                }
-                if (!commands.empty() && wake) SetEvent(wake);
-            }
-            if (enumerate) catalogue(api);
-        } else {
-            commands.clear();
-            enable(false);
-        }
-        if (!api.snapshot && enabled) enable(false);
-        enumerate = false;
+    bool update(Capture& capture, Sample& sample, uint64_t now) {
         const auto begin = measure ? Timing::Clock::now() : Timing::Clock::time_point{};
-        session->Update(capture, sample, measure ? &counters : nullptr);
-        const bool active = session->HasControl() || (enabled && !session->Entries().empty());
+        session->UpdateSelected(capture, sample, now, measure ? &counters : nullptr);
+        const bool active = session->FastPoll();
         if (measure && active) {
             if (!ticks && !seconds) start = begin;
             const auto end = Timing::Clock::now();
