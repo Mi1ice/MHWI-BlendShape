@@ -5,6 +5,7 @@
 #include "FaceHair.hpp"
 #include "ExpressionView.hpp"
 #include <imgui_internal.h>
+#include <algorithm>
 #include <cmath>
 #include <iterator>
 
@@ -47,13 +48,23 @@ struct View {
     size_t unsaved{};
     std::optional<cfg::File> failedSave;
     std::vector<uint32_t> counts;
-    struct Weight { float value{}; bool mixed{}, waiting{}; };
+    using Clock = Expressions::Clock;
+    struct MemberWeight {
+        float value{};
+        bool controlled{};
+        Clock::time_point due{};
+    };
+    struct Weight {
+        float value{};
+        bool mixed{}, waiting{};
+        std::vector<MemberWeight> members;
+    };
     std::vector<std::optional<Weight>> weights;
     char search[256]{};
-    std::vector<uint32_t> filtered;
+    std::vector<uint32_t> filtered, visible, nextVisible;
     bool resetScroll{};
-    uint32_t status{}, first{}, limit{};
-    bool refresh{};
+    uint32_t status{};
+    bool refresh{}; // Equipment tab is open. Worker ticks also observe restores between frames.
     uint32_t part = MHWI_BODY, mesh = panel::allMeshes;
     bool connected = false;
     bool incompatible{};
@@ -75,8 +86,6 @@ struct View {
         const std::string_view query(search);
         for (uint32_t i = 0; i < preview.keys.size(); ++i)
             if (matchesKey(preview.keys[i].name, query)) filtered.push_back(i);
-        first = 0;
-        limit = 32;
         resetScroll = true;
     }
 
@@ -205,8 +214,10 @@ struct View {
             return groupResult(preview.set(index, weight));
         });
         lock.lock();
-        if (result == cfg::Error::None) notice = "";
-        else if (result == cfg::Error::Stale) { configuration.invalidate(); stale(); }
+        if (result == cfg::Error::None) {
+            notice = "";
+            if (weights[index]) weights[index]->members.clear();
+        } else if (result == cfg::Error::Stale) { configuration.invalidate(); stale(); }
         else message(result == cfg::Error::Rejected ? "运行时拒绝了这次调权。" : cfg::message(result),
                      ui::Tone::Warning, id.generation);
     }
@@ -373,43 +384,88 @@ struct View {
         return active;
     }
 
-    // Called by the worker after control changes. Read only the visible range.
-    void refreshPreview() {
+    void hidePreview() {
         refresh = false;
-        info = {};
+        for (auto i : visible) weights[i].reset();
+        visible.clear();
+    }
+
+    // Worker only, after writes and restores. A merged row can contain both rates.
+    void readVisible(Clock::time_point now) {
+        constexpr auto second = std::chrono::seconds(1);
+        constexpr auto frame = std::chrono::duration_cast<Clock::duration>(second) / 60;
+        const bool hasControl = expressions.session->HasControl();
+        for (auto i : visible) {
+            const auto& row = preview.keys[i];
+            auto& cached = weights[i];
+            auto& weight = cached ? *cached : cached.emplace();
+            const bool blocked = waiting(row);
+            const bool fresh = weight.members.empty() || weight.waiting != blocked;
+            weight.waiting = blocked;
+            weight.members.resize(row.members.size());
+            weight.mixed = false;
+            mapping::Target target{};
+            if (hasControl) target = {part, 0, info.model_path, row.name};
+            for (size_t j = 0; j < row.members.size(); ++j) {
+                const auto member = row.members[j];
+                auto& item = weight.members[j];
+                target.mesh = member.mesh;
+                const bool driven = hasControl && expressions.session->Controls(wear, target);
+                const bool changed = fresh || driven != item.controlled;
+                if (changed || now >= item.due) {
+                    if (!preview.api.weight(preview.handle, member.mesh, member.key, &item.value)) {
+                        cached.reset();
+                        break;
+                    }
+                    item.controlled = driven;
+                    // Keep the 60 Hz phase across frame jitter without replaying missed samples.
+                    if (driven && !changed && now - item.due < frame) item.due += frame;
+                    else item.due = now + (driven ? frame : second);
+                }
+                if (!j) weight.value = item.value;
+                else weight.mixed |= item.value != weight.value;
+            }
+        }
+    }
+
+    void refreshPreview() {
         const auto* slot = configuration.current(part);
-        if (!slot) return;
-        info = configuration.snapshot()->equipment[part];
-        if (!info.mesh_count) return;
+        if (!slot || identity() != slot->id) preview.handle = 0;
+        info = slot ? configuration.snapshot()->equipment[part] : MHWI_EquipmentInfo{};
+        if (!info.mesh_count) {
+            visible.clear();
+            weights.clear();
+            return;
+        }
         targetId = slot->id.target;
         wear = slot->id.wear;
         if (mesh >= info.mesh_count) mesh = panel::allMeshes;
         if (preview.handle != info.generation || preview.ordinal != mesh) {
+            visible.clear();
+            weights.clear();
             counts.resize(info.mesh_count);
             for (uint32_t i = 0; i < info.mesh_count; ++i) {
                 if (preview.handle == info.generation && counts[i] != UINT32_MAX) continue;
                 if (!preview.api.mesh(info.generation, i, &counts[i])) counts[i] = UINT32_MAX;
             }
             if (!preview.select(info, mesh)) return;
-            weights.assign(preview.keys.size(), {});
+            weights.resize(preview.keys.size());
             filterKeys();
         }
         if (weights.empty()) {
             if (mesh != panel::allMeshes && !preview.api.status(info.generation, mesh, &status)) status = UINT32_MAX;
             return;
         }
-        for (uint32_t row = first; row < limit && row < filtered.size(); ++row) {
-            const auto i = filtered[row];
-            Weight value;
-            value.waiting = waiting(preview.keys[i]);
-            if (preview.read(i, value.value, &value.mixed)) weights[i] = value;
-            else weights[i].reset();
-        }
+        readVisible(Clock::now());
     }
 
     void rows() {
+        nextVisible.clear();
         if (!ImGui::BeginTable("shape-keys", 2, ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_RowBg |
-            ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY, ImVec2(0, -1))) return;
+            ImGuiTableFlags_Resizable | ImGuiTableFlags_ScrollY, ImVec2(0, -1))) {
+            hidePreview();
+            return;
+        }
         if (resetScroll) { ImGui::SetScrollY(0.f); resetScroll = false; }
         ImGui::TableSetupColumn("形态键", ImGuiTableColumnFlags_WidthStretch, 1.3f);
         ImGui::TableSetupColumn("权重", ImGuiTableColumnFlags_WidthStretch, 1.8f);
@@ -426,20 +482,18 @@ struct View {
         ImGui::PushID(static_cast<int>(mesh));
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(filtered.size()), rowHeight);
-        first = static_cast<uint32_t>(filtered.size());
-        limit = 0;
         while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
-            first = std::min(first, static_cast<uint32_t>(row));
-            limit = static_cast<uint32_t>(row + 1);
             const auto i = filtered[row];
+            nextVisible.push_back(i);
             ImGui::PushID(static_cast<int>(i));
             ImGui::TableNextRow(0, rowHeight);
             ImGui::TableSetColumnIndex(0);
             ImGui::AlignTextToFramePadding();
             ui::Line(preview.keys[i].name.c_str());
             ImGui::TableSetColumnIndex(1);
-            if (controlled(i) || (weights[i] && weights[i]->waiting)) {
-                ImGui::TextDisabled("%s", controlled(i) ? "自动控制 / 待恢复" : "等待基线 / 唯一键名");
+            const bool locked = controlled(i);
+            if (locked || (weights[i] && weights[i]->waiting)) {
+                ImGui::TextDisabled("%s", locked ? "自动控制 / 待恢复" : "等待基线 / 唯一键名");
                 if (weights[i]) {
                     ImGui::SameLine();
                     if (weights[i]->mixed) ImGui::TextDisabled("多值");
@@ -475,6 +529,10 @@ struct View {
         ImGui::PopID();
         ImGui::PopID();
         ImGui::EndTable();
+        // Both lists are ordered by key index. Keep a detached focus row, never the gap.
+        for (auto i : visible)
+            if (!std::ranges::binary_search(nextVisible, i)) weights[i].reset();
+        visible.swap(nextVisible);
     }
 
     void draw() {
@@ -492,12 +550,12 @@ struct View {
                     expressions.post([this, file = *failedSave] { configuration.retry(file); });
             }
         }
-        if (!ImGui::BeginTabBar("panel-tabs")) return;
+        if (!ImGui::BeginTabBar("panel-tabs")) { hidePreview(); return; }
         if (ImGui::BeginTabItem("装备形态键")) {
-            refresh = true;
             equipment();
+            refresh = true;
             ImGui::EndTabItem();
-        }
+        } else hidePreview();
         if (ImGui::BeginTabItem("自动表情")) {
             expressionPage(*this);
             ImGui::EndTabItem();
@@ -600,7 +658,7 @@ struct View {
         ImGui::SetNextItemWidth(-1);
         if (ImGui::InputTextWithHint("##key-search", "搜索形态键", search, sizeof(search))) filterKeys();
         if (*notice && noticeHandle) { ImGui::PushStyleColor(ImGuiCol_Text, ui::Color(tone)); ImGui::TextWrapped("%s", notice); ImGui::PopStyleColor(); }
-        if (filtered.empty()) ui::Line("没有匹配的形态键。", ui::Tone::Muted);
+        if (filtered.empty()) { hidePreview(); ui::Line("没有匹配的形态键。", ui::Tone::Muted); }
         else rows();
     }
 };

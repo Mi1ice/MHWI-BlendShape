@@ -315,6 +315,7 @@ DWORD WINAPI Worker(void* value){
     wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);const auto path=std::filesystem::path(executable);
     if(_wcsicmp(path.filename().c_str(),L"MonsterHunterWorld.exe"))return 2;
     state=new State;
+    state->input.onHide=[] { state->renderer.view.hidePreview(); };
     try {
         auto& expressions = state->renderer.view.expressions;
         expressions.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);

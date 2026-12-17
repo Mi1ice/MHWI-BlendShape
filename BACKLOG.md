@@ -35,7 +35,7 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
 | P1 | Closed | **面板直接绑定。** 勾选目标键即授权驱动。[CS-EXP-003](../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-003.md) | 已通过 ImGui 离线回归。 |
-| P2 | Open | **长列表滚到底部卡顿。** P5 头部 004 使用全部子网格，搜索为空时拉到底部出现卡顿，截图显示 10 FPS。搜索 `blink_L` 后恢复流畅。持续时间和原因未确认。[现场记录](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#操作体验与已知现象) | 可先用搜索缩小列表。若影响日常调权，再按实际装备和滚动位置评估。 |
+| P2 | Closed | **长列表滚到底部卡顿。** [原始现场记录](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#操作体验与已知现象)曾显示 10 FPS。Panel 已按实际显示范围和成员控制状态回读权重，避免遍历焦点与可见行之间的间隔。[排查与回归记录](../MHWI-BlendShapeResearch/data/debug-panel-1217/README.md) | 2026-12-17 负责人自行替换 DLL，实机确认帧率改善、功能无回归。未提供优化后具体帧率。 |
 | P2 | Open | **集会区域菜单预览脸部重叠。** 在「移动至集会区域」预览中，原生脸与自制脸重叠，面板提示角色快照暂不可用、没有有效穿戴。选择存档和进入主存档后显示正常。[场景对照](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#集会区域菜单预览) | 需要支持该预览，或同类问题影响主存档时，再核对角色识别与显隐范围。 |
 | P2 | Open | **TR-09 · 面板呈现队列。** 更换呈现队列后，面板可能继续向旧队列提交。受测设置中尚无触发记录。[技术审查](../MHWI-BlendShapeResearch/docs/review/post-compatibility-technical-review.md) | 在支持的设置下切换显示配置并能复现面板故障时，记录设置并核对队列是否更换。 |
 | P3 | Deferred | **Panel 手动保存机制。** 当前沿用自动合并保存、拖动结束及换装优先保存和失败重试。[PR-003 性能修订](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-003-implementation.md) | 本轮保留自动保存。出现明确的手动保存需求时再评估。 |

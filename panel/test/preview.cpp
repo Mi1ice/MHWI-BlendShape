@@ -77,6 +77,13 @@ static float request(uint64_t handle, unsigned mesh, unsigned key) {
 }
 
 static unsigned failMesh = UINT32_MAX;
+// Small fixtures without an ImGui frame fit entirely on one page.
+static void showPage(morphgui::View& view) {
+    assert(view.preview.handle);
+    view.visible = view.filtered;
+    view.readVisible(morphgui::View::Clock::now());
+}
+
 static int queryStatus(uint64_t handle, uint32_t mesh, uint32_t* status) {
     return mesh != failMesh && MHWI_EquipmentMeshStatus(handle, mesh, status);
 }
@@ -128,6 +135,7 @@ static void checkManual(const cfg::fs::path& root, const panel::EquipmentApi& ap
         morphgui::Expressions::Lock lock(gui);
         view.refresh = visible;
         assert(!view.update(lock, source, sample, true));
+        if (visible && view.preview.handle) showPage(view);
     };
     auto handle = [&] { return config.current(MHWI_WAIST)->id.generation; };
     auto weights = [&](float a, float b) {
@@ -210,6 +218,7 @@ static void checkManual(const cfg::fs::path& root, const panel::EquipmentApi& ap
     assert(config.unsaved().empty() && writes.size() == 2);
     view.mesh = 0;
     view.refreshPreview();
+    showPage(view);
     assert(!view.weights[2]->waiting);
     view.edit(2, .15f);
     tick(true);
@@ -485,8 +494,9 @@ static void checkWeightScrolling() {
     }
     // An unloaded first row must not determine the height of the editable rows.
     view.weights.front().reset();
+    int step = 0;
     for (bool narrow : {false, true, false}) {
-        for (int frame = 0; frame < 5; ++frame) {
+        for (int frame = 0; frame < 9; ++frame, ++step) {
             ImGui::NewFrame();
             ImGui::SetNextWindowPos({0, 0});
             ImGui::SetNextWindowSize({860, 420});
@@ -499,9 +509,16 @@ static void checkWeightScrolling() {
             table->Columns[0].StretchWeight = narrow ? 7.f : 1.f;
             table->Columns[1].StretchWeight = 1.f;
             auto* child = table->InnerWindow;
-            ImGui::SetScrollY(child, child->ScrollMax.y);
-            if (frame == 4) {
-                assert(child->Scroll.y == child->ScrollMax.y && view.limit == view.filtered.size());
+            // Focus the second row before scrolling so the clipper has two disjoint ranges.
+            auto& io = ImGui::GetIO();
+            if (step == 1) io.AddMousePosEvent(child->InnerRect.Max.x - 35,
+                child->InnerRect.Min.y + 2.5f * (ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().CellPadding.y));
+            if (step == 2 || step == 3) io.AddMouseButtonEvent(0, step == 2);
+            if (step >= 4) ImGui::SetScrollY(child, child->ScrollMax.y);
+            if (frame == 8) {
+                assert(child->Scroll.y == child->ScrollMax.y && view.visible.back() == view.filtered.back());
+                assert(view.visible.size() < 25);
+                if (step == 8) assert(view.visible.front() == 1 && view.visible[1] > 70);
                 const float height = ImGui::GetFrameHeight() + (narrow ? ImGui::GetFrameHeightWithSpacing() : 0.f);
                 assert(table->RowPosY2 - table->RowPosY1 == height + 2 * ImGui::GetStyle().CellPadding.y);
                 assert(table->RowPosY1 + height <= child->InnerRect.Max.y);
@@ -643,6 +660,31 @@ int wmain(int argc, wchar_t** argv) {
     assert(!tick());
     assert(view.mesh == panel::allMeshes && view.preview.keys.size() == 5);
     assert(view.preview.keys[2].name == "加宽" && view.preview.keys[2].members.size() == 2);
+    using Clock = morphgui::View::Clock;
+    using namespace std::chrono_literals;
+    static unsigned reads;
+    view.preview.api.weight = [](uint64_t h, unsigned mesh, unsigned key, float* out) {
+        ++reads;
+        return MHWI_GetEquipmentKeyWeight(h, mesh, key, out);
+    };
+    const auto start = Clock::now();
+    assert(view.visible.empty() && !view.weights[2]);
+    view.visible = {0, 4};
+    view.readVisible(start);
+    assert(reads == 2 && !view.weights[2]);
+    view.visible = {0, 2, 4};
+    view.readVisible(start + 1ms);
+    assert(reads == 4);
+    view.readVisible(start + 999ms);
+    assert(reads == 4);
+    view.readVisible(start + 1s);
+    assert(reads == 6);
+    view.hidePreview();
+    view.readVisible(start + 3s);
+    assert(reads == 6 && !view.weights[2]);
+    showPage(view);
+    assert(reads == 12);
+    std::puts("PASS sparse display readback, newly visible members, 1 Hz static refresh and reopen");
     assert(view.weights[2] && view.weights[2]->mixed);
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 0, 2, &weight) && weight == 0);
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .8f);
@@ -658,9 +700,11 @@ int wmain(int argc, wchar_t** argv) {
     view.refreshPreview();
     assert(view.weights[2]->mixed);
     reject = false;
+    reads = 0;
     view.edit(view.filtered.front(), .8f);
     assert(!tick() && lastWriteCount == 2);
     view.refreshPreview();
+    assert(reads == 2);
     assert(!view.weights[2]->mixed && view.weights[2]->value == .8f);
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 0, 0, &weight) && weight == 0);
     view.search[0] = '\0';
@@ -699,6 +743,17 @@ int wmain(int argc, wchar_t** argv) {
     view.mesh = panel::allMeshes;
     view.refreshPreview();
     assert(view.controlled(2));
+    const auto controlledStart = Clock::now();
+    view.visible = {2};
+    reads = 0;
+    view.readVisible(controlledStart);
+    assert(reads == 2);
+    for (int ms = 1; ms < 1000; ++ms)
+        view.readVisible(controlledStart + std::chrono::milliseconds(ms));
+    assert(reads == 61); // 60 driven samples and one static sibling.
+    view.readVisible(controlledStart + 1s);
+    assert(reads == 63);
+    std::puts("PASS merged row samples only its controlled member at 60 Hz");
     view.edit(2, .7f, false, 5);
     view.edit(2, .9f, false, 5);
     assert(state.commands.size() == 1);
@@ -706,6 +761,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 0, 2, &weight) && weight == .8f);
     view.mesh = 1;
     view.refreshPreview();
+    showPage(view);
     std::puts("PASS direct binding, multi-target mapping, duplicate pose, manual lock and independent key");
     view.automatic(false);
     reject = true;
@@ -714,6 +770,7 @@ int wmain(int argc, wchar_t** argv) {
     view.edit(1, .1f);
     assert(!tick() && !session.HasControl());
     assert(std::strstr(view.notice, "待恢复"));
+    assert(view.weights[1]->value == .8f && !view.weights[1]->members[0].controlled);
     assert(view.preview.read(1, weight) && weight == .8f);
     view.edit(1, .4f);
     assert(!tick() && view.preview.read(1, weight) && weight == .4f);
@@ -728,6 +785,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(!tick());
     view.mesh = panel::allMeshes;
     view.refreshPreview();
+    showPage(view);
     assert(view.weights[2] && !view.weights[2]->mixed);
     view.edit(2, .2f);
     fixture("1\n\"加宽\" all 3 0 0\nend\n");
@@ -762,6 +820,7 @@ int wmain(int argc, wchar_t** argv) {
     };
     expectStaleNotice("after-reload.txt");
     assert(MHWI_SetEquipmentKey(waist.generation, 0, 2, .25f));
+    view.readVisible(Clock::now() + 1s);
     view.notice = "";
     auto equipmentPage = [&](bool consume = true) {
         view.refreshPreview();
@@ -797,6 +856,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(view.weights[2]->value != .25f && view.weights[2]->value != .8f);
     // Clicking the first member's value still edits the other members.
     assert(MHWI_SetEquipmentKey(waist.generation, 1, 0, 0));
+    view.readVisible(Clock::now() + 1s);
     equipmentPage();
     assert(view.weights[2]->mixed);
     io.AddMouseButtonEvent(0, true);
@@ -855,6 +915,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(readConfig(files, gear).equipment.manual.at(wide0) == lastDrag);
     std::puts("PASS T08 two real slider gestures, one pending edit and one independent finish per gesture");
     assert(MHWI_SetEquipmentKey(waist.generation, 0, 2, 0));
+    view.readVisible(Clock::now() + 1s);
     clickEquipment(800, rowY);
     io.AddInputCharactersUTF8("0");
     equipmentPage();
@@ -1047,8 +1108,13 @@ int wmain(int argc, wchar_t** argv) {
     ++source.sequence;
     assert(tick() && session.Controls(newWear, lid) && session.Controls(newWear, mouth));
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == driven);
+    view.mesh = 1;
+    view.refreshPreview();
+    showPage(view);
+    assert(view.weights[1]->value == driven);
     bind(lid, m::Rule::BlinkLeft, false);
     assert(tick() && !session.Controls(newWear, lid) && session.Controls(newWear, mouth));
+    assert(view.weights[1]->value == .55f);
     assert(MHWI_GetEquipmentKeyWeight(waist.generation, 1, 1, &weight) && weight == .55f);
     std::puts("PASS unbound model stays idle, returning model takes control and restores only its own weight");
 
@@ -1124,7 +1190,9 @@ int wmain(int argc, wchar_t** argv) {
     assert(request(view.preview.handle, 0, 0) == .42f && config.unsaved().empty());
     view.mesh = 1;
     view.refreshPreview();
+    showPage(view);
     assert(MHWI_SetEquipmentKey(view.preview.handle, 1, 0, .61f));
+    view.readVisible(Clock::now() + 1s);
     assert(!tick() && view.weights[0]->value == .61f);
     const auto oldHandle = view.preview.handle;
     fixture("2\n\"收紧\" all -1 0 0\nend\n\"加宽\" all 6 0 0\nend\n");
@@ -1133,7 +1201,9 @@ int wmain(int argc, wchar_t** argv) {
     view.preview.api.status = queryStatus;
     failMesh = 1;
     writes.clear();
-    assert(!tick() && view.weights[1]->waiting && writes.empty());
+    assert(!tick() && view.visible.empty() && !view.weights[1] && writes.empty());
+    showPage(view);
+    assert(view.weights[1]->waiting);
     assert(view.preview.handle != oldHandle && request(view.preview.handle, 1, 1) == .61f);
     failMesh = UINT32_MAX;
     retryManual();
