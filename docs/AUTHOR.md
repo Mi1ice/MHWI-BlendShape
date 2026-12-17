@@ -32,7 +32,7 @@ staging/
 
 ## 用正式校验器核对
 
-下载 SDK ZIP 并解压到游戏外。[下载 v0.1.0-alpha SDK](https://github.com/Mi1ice/MHWI-BlendShape/releases/download/v0.1.0-alpha/MHWI-BlendShape-v0.1.0-alpha-sdk.zip)
+从[发布页](https://github.com/Mi1ice/MHWI-BlendShape/releases)下载与 Runtime 版本一致的 `-sdk.zip`，解压到游戏目录外。
 
 从 SDK 根目录打开 PowerShell，并在该目录下准备 `staging`。先扫描整个安装树，再查询目标块。两次调用后分别查看退出码。
 
