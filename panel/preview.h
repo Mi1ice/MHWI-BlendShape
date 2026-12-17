@@ -24,24 +24,39 @@ struct Preview {
     uint32_t ordinal{};
     std::vector<Key> keys;
     std::unordered_map<std::string, uint32_t> byName;
+    uint64_t loading{};
+    uint32_t nextMesh{}, nextKey{};
 
     bool select(const MHWI_EquipmentInfo& info, uint32_t mesh) {
         if (info.generation && info.generation == handle && mesh == ordinal) return true;
         handle = 0;
-        keys.clear();
-        byName.clear();
-        std::vector<std::string> names;
+        if (loading != info.generation || ordinal != mesh) {
+            loading = info.generation;
+            ordinal = mesh;
+            nextMesh = mesh == allMeshes ? 0 : mesh;
+            nextKey = 0;
+            keys.clear();
+            byName.clear();
+        }
+        // Yield to the worker between batches so it can renew the camera snapshot.
+        // The UI and edits require a nonzero handle, published only after the last key.
+        unsigned remaining = 128;
         const auto end = mesh == allMeshes ? info.mesh_count : mesh + 1;
-        for (uint32_t m = mesh == allMeshes ? 0 : mesh; m < end; ++m) {
-            if (!readEquipmentNames(api, info.generation, m, names)) return false;
-            for (uint32_t k = 0; k < names.size(); ++k) {
-                const auto [it, added] = byName.try_emplace(names[k], static_cast<uint32_t>(keys.size()));
-                if (added) keys.push_back({std::move(names[k]), {}});
-                keys[it->second].members.push_back({m, k});
+        for (; nextMesh < end; ++nextMesh, nextKey = 0) {
+            uint32_t count{};
+            if (!api.mesh(loading, nextMesh, &count)) return false;
+            for (; nextKey < count; ++nextKey) {
+                if (!remaining) return false;
+                --remaining;
+                std::string name;
+                if (!readEquipmentName(api, loading, nextMesh, nextKey, name)) return false;
+                const auto [it, added] = byName.try_emplace(name, static_cast<uint32_t>(keys.size()));
+                if (added) keys.push_back({std::move(name), {}});
+                keys[it->second].members.push_back({nextMesh, nextKey});
             }
         }
-        handle = info.generation;
-        ordinal = mesh;
+        handle = loading;
+        loading = 0;
         return true;
     }
 

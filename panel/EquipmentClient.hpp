@@ -40,19 +40,26 @@ struct EquipmentApi {
     }
 };
 
+inline bool readEquipmentName(const EquipmentApi& api, uint64_t selection, uint32_t mesh,
+                              uint32_t key, std::string& name) {
+    const auto size = api.name(selection, mesh, key, nullptr, 0);
+    name.resize(size);
+    if (!size || api.name(selection, mesh, key, name.data(), size) != size) return false;
+    name.pop_back();
+    return true;
+}
+
 inline bool readEquipmentNames(const EquipmentApi& api, uint64_t selection, uint32_t mesh,
                                std::vector<std::string>& names) {
     names.clear();
     uint32_t count{};
     if (!api.mesh(selection, mesh, &count)) return false;
     for (uint32_t key = 0; key < count; ++key) {
-        const auto size = api.name(selection, mesh, key, nullptr, 0);
-        std::string name(size, '\0');
-        if (!size || api.name(selection, mesh, key, name.data(), size) != size) {
+        std::string name;
+        if (!readEquipmentName(api, selection, mesh, key, name)) {
             names.clear();
             return false;
         }
-        name.pop_back();
         names.push_back(std::move(name));
     }
     return true;

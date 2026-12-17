@@ -551,7 +551,8 @@ struct View {
             weights.clear();
             counts.resize(info.mesh_count);
             for (uint32_t i = 0; i < info.mesh_count; ++i) {
-                if (preview.handle == info.generation && counts[i] != UINT32_MAX) continue;
+                if ((preview.handle == info.generation || preview.loading == info.generation) &&
+                    counts[i] != UINT32_MAX) continue;
                 if (!preview.api.mesh(info.generation, i, &counts[i])) counts[i] = UINT32_MAX;
             }
             if (!preview.select(info, mesh)) return;

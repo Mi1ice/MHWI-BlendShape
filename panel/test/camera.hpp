@@ -110,6 +110,47 @@ void check() {
     front(-.70710678f,.70710678f,-1,0);
     front(-.7990074f,-.6013212f,.9609202f,-.2768256f);
 
+    // Head 004 has 821 keys on each of four meshes. The worker publishes the
+    // snapshot taken before selection, so one long tick can restart the camera.
+    panel::Preview head;
+    static unsigned calls;
+    head.api.mesh = [](uint64_t, unsigned, unsigned* count) { *count = 821; return 1; };
+    head.api.name = [](uint64_t h, unsigned, unsigned key, char* out, unsigned capacity) {
+        ++calls;
+        const auto name = std::to_string(h) + "-" + std::to_string(key);
+        const auto size = static_cast<unsigned>(name.size() + 1);
+        if (capacity >= size) std::memcpy(out, name.c_str(), size);
+        return size;
+    };
+    MHWI_EquipmentInfo info{};
+    info.generation = 1;
+    info.mesh_count = 4;
+    const auto steady = sample(250ms);
+    unsigned ticks = 0;
+    do {
+        const auto checked = now;
+        calls = 0;
+        head.select(info, panel::allMeshes);
+        now += calls * 25us;
+        preview.publish(scene, &live, checked);
+        auto view = native;
+        preview.apply(caller, camera, view.data(), now);
+        assert(view == steady && preview.motion.active);
+        now += 7ms;
+        assert(++ticks < 100);
+    } while (!head.handle);
+    assert(head.keys.size() == 821 && head.keys.back().members.size() == 4);
+    assert(!head.select(info, 2) && !head.handle);
+    assert(!head.select(info, 1) && !head.handle && head.keys.front().members.front().mesh == 1);
+    ++info.generation;
+    while (!head.select(info, 1)) assert(!head.handle && ++ticks < 120);
+    assert(head.keys.size() == 821 && head.keys.front().name == "2-0");
+    assert(head.keys.back().members.size() == 1 && head.keys.back().members.front().mesh == 1);
+    now = preview.until;
+    unchanged(caller);
+    assert(!preview.motion.active && sample(0ms) == native && sample(250ms) == steady);
+    std::puts("PASS head selection preserves the camera and drops unfinished keys on selection change");
+
     ImGui::CreateContext();
     auto& io = ImGui::GetIO();
     io.IniFilename = nullptr;
