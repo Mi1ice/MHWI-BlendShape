@@ -11,10 +11,12 @@
 #include "QueueDiscovery.hpp"
 #include "View.hpp"
 #include "FaceHairHooks.hpp"
+#include "PreviewCamera.hpp"
 #include "Configuration.hpp"
 #include "PanelLayout.hpp"
 #include "../facial_expression/native/FacePoseCapture.hpp"
 #include <filesystem>
+#include <intrin.h>
 #include <stdexcept>
 
 namespace morphgui {
@@ -119,12 +121,14 @@ struct Renderer {
 constexpr GUID panelQueueTag{0xb958d735,0x9927,0x4f2c,{0xa0,0x9f,0xc9,0x3a,0xb4,0x70,0x34,0x7d}};
 template<visibility::Part part>
 void DrawPart(uintptr_t unit, void* context);
+float* CameraView(uintptr_t camera, float* out);
 
 struct State {
     Input input;Renderer renderer{input};std::array<safetyhook::InlineHook,9> hooks;QueueDiscovery discovery;
     native::FacePoseCapture capture;
     const visibility::Hooks faceHair{reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)),
         {DrawPart<visibility::Face>, DrawPart<visibility::Hair>, DrawPart<visibility::Lens>}};
+    camera::Preview previewCamera{faceHair.game, CameraView};
     native::PoseUpdate sample{};
     std::atomic<IDXGISwapChain*> active=nullptr;ComPtr<ID3D12CommandQueue> queue;
     std::atomic_uintptr_t queueAddress=0;
@@ -138,6 +142,14 @@ struct State {
     }
 };
 State* state=nullptr;
+
+float* CameraView(uintptr_t camera, float* out) {
+    auto& preview = state->previewCamera;
+    auto* view = reinterpret_cast<camera::ViewFn>(preview.game + camera::native)(camera, out);
+    if (view == out && state->input.Capturing() && state->input.queueReady && !state->resizing)
+        preview.apply(reinterpret_cast<uintptr_t>(_ReturnAddress()), camera, view);
+    return view;
+}
 
 enum {CreateLegacy,CreateWindow,Present,Present1,Resize,Resize1,Execute,Barriers,ResetList};
 using CreateFn=HRESULT(STDMETHODCALLTYPE*)(IDXGIFactory*,IUnknown*,DXGI_SWAP_CHAIN_DESC*,IDXGISwapChain**);
@@ -285,6 +297,10 @@ void RunExpressions(const std::filesystem::path& game) {
             }
         }
         configuration.flush(files, GetTickCount64());
+        auto& preview = state->previewCamera;
+        preview.maintain(state->input.Capturing() && state->faceHair.supported());
+        const auto before = preview.installed ? camera::scene(preview.game) : camera::Scene{};
+        const auto checked = visibility::Clock::now();
         view.discover(files, state->faceHair);
         {
             Expressions::Lock lock(state->input.gui);
@@ -292,6 +308,13 @@ void RunExpressions(const std::filesystem::path& game) {
             const bool active = view.update(lock, state->capture, state->sample, available);
             if (!available && !expressions.session->HasControl()) return;
             delay = view.delay(active);
+            if (preview.installed && state->input.Capturing()) {
+                const auto& live = configuration.snapshot();
+                if (live && before.camera && camera::scene(preview.game) == before)
+                    preview.publish(before, &*live, checked);
+                else preview.publish();
+                delay = (std::min)(delay, visibility::discoveryMs);
+            }
             const bool eligible = expressions.session->Last().status.has_value();
             install = expressions.installation == Installation::Pending && eligible;
             if (expressions.installation == Installation::CreateFailed)
@@ -315,7 +338,14 @@ DWORD WINAPI Worker(void* value){
     wchar_t executable[32768]{};GetModuleFileNameW(nullptr,executable,32768);const auto path=std::filesystem::path(executable);
     if(_wcsicmp(path.filename().c_str(),L"MonsterHunterWorld.exe"))return 2;
     state=new State;
-    state->input.onHide=[] { state->renderer.view.hidePreview(); };
+    state->input.onVisibility=[](bool shown) {
+        auto& view = state->renderer.view;
+        if (!shown) {
+            state->previewCamera.publish();
+            view.hidePreview();
+        }
+        if (view.expressions.wake) SetEvent(view.expressions.wake);
+    };
     try {
         auto& expressions = state->renderer.view.expressions;
         expressions.wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -324,6 +354,7 @@ DWORD WINAPI Worker(void* value){
     } catch (...) {
         state->Disable("bootstrap_failed");
     }
+    state->previewCamera.maintain(false);
     if (!state->input.available) OutputDebugStringA(state->error.load());
     return 0;
 }

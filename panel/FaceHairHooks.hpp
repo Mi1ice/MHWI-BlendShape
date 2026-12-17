@@ -34,6 +34,24 @@ inline bool owns(Address game, Address owner, Part part, Address unit) {
     }
 }
 
+inline bool replaceSlot(void** location, void* expected, void* desired, bool& unsafe) {
+    DWORD previous{}, unused{};
+    if (!VirtualProtect(location, sizeof(void*), PAGE_READWRITE, &previous))
+        return false;
+    // A competing installer may restore read-only access before the exchange.
+    void* found{};
+    __try {
+        found = InterlockedCompareExchangePointer(location, desired, expected);
+    } __except (accessFault(GetExceptionCode())) {
+        unsafe = true;
+    }
+    if (!VirtualProtect(location, sizeof(void*), previous, &unused)) {
+        unsafe = true;
+        return false;
+    }
+    return found == expected;
+}
+
 struct Hooks {
     Address game;
     Draw callbacks[3];
@@ -76,21 +94,7 @@ struct Hooks {
     bool replace(unsigned i, bool install, bool& unsafe) const {
         auto location = slot(i);
         auto expected = address(i, !install);
-        DWORD previous{}, unused{};
-        if (current(i) != expected || !VirtualProtect(location, sizeof(void*), PAGE_READWRITE, &previous))
-            return false;
-        // A competing installer may restore read-only access before the exchange.
-        void* found{};
-        __try {
-            found = InterlockedCompareExchangePointer(location, address(i, install), expected);
-        } __except (accessFault(GetExceptionCode())) {
-            unsafe = true;
-        }
-        if (!VirtualProtect(location, sizeof(void*), previous, &unused)) {
-            unsafe = true;
-            return false;
-        }
-        return found == expected;
+        return current(i) == expected && replaceSlot(location, expected, address(i, install), unsafe);
     }
 };
 }

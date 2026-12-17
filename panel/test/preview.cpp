@@ -483,6 +483,7 @@ static void checkManual(const cfg::fs::path& root, const panel::EquipmentApi& ap
 
 #include "automatic.hpp"
 #include "visibility.hpp"
+#include "camera.hpp"
 
 static void checkWeightScrolling() {
     morphgui::View view;
@@ -567,6 +568,7 @@ static void checkInstallRetries() {
 int wmain(int argc, wchar_t** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     checkInstallRetries();
+    camera_test::check();
     _set_error_mode(_OUT_TO_STDERR);
     assert(argc == 3); // packed index, fresh working directory
     std::ifstream index{std::filesystem::path(argv[1])};

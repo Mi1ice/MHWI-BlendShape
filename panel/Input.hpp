@@ -21,7 +21,7 @@ struct Input {
     inline static Input* instance=nullptr;
     inline static thread_local bool internal=false;
     std::recursive_mutex gui;
-    void (*onHide)(){};
+    void (*onVisibility)(bool){};
     ImGuiContext* context=nullptr;
     std::atomic<HWND> window=nullptr;std::atomic<WNDPROC> previous=nullptr;
     std::atomic_bool visible=false,available=false,queueReady=false,releaseKeys=false,releaseMouse=false,textInput=false;
@@ -146,7 +146,7 @@ struct Input {
         OwnCalls own;
         shown=shown&&available.load()&&queueReady.load()&&GetForegroundWindow()==window;
         {std::scoped_lock lock(gui);if(shown==visible.load())return;visible=shown;
-            if(!shown&&onHide)onHide();
+            if(onVisibility)onVisibility(shown);
             if(context){ImGui::SetCurrentContext(context);ImGui::GetIO().ClearInputKeys();ImGui::GetIO().ClearEventsQueue();}}
         if(shown){
             GetCursorPos(&anchor);RECT originalClip{};GetClipCursor(&originalClip);{std::scoped_lock lock(cursorState);clip=originalClip;clipNull=false;}
