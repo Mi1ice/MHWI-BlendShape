@@ -24,19 +24,21 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 | P2 | Closed | **分离静态形态键资源与动态实例状态。** RR-002 已将请求权重和请求标志移出 `Preview`，仅为当前穿戴的匹配网格分配。重新穿戴从零开始，同穿戴重载按键名保留权重。[RS-001 §4.1](../MHWI-BlendShapeResearch/docs/report/RuntimeStandardize/RS-001.md#41-静态资源持有动态请求89) · [RR-002 实施](../MHWI-BlendShapeResearch/docs/report/RuntimeRefactoring/RR-002-implementation.md) | 2026-12-15 随 RR-005 验收结案。静态资源仍全量预加载，按需加载另列。 |
 | P2 | Closed | **收敛权重管理职责并解耦相关模块。** RR-003 与 RR-004 完成后， `EquipmentWeights` 统一管理请求、等待组和帧样本。C API 经协调入口读写，绘制端读取已发布样本并复核资源。公开 API 与 ABI 保持兼容。[RS-001 §3](../MHWI-BlendShapeResearch/docs/report/RuntimeStandardize/RS-001.md#3-功能已具备职责尚未充分分离) · [RR-005 审查](../MHWI-BlendShapeResearch/docs/review/RR-005-review.md) | 2026-12-15 随 RR-005 验收结案。复制回调异常保护继续独立跟踪。 |
 | P2 | Deferred | **按需加载 + 有限容量缓存。** 运行时全量预加载形态键数据，未穿戴装备的数据也长期占用内存及驻留预算。后续拟按实际使用需求加载，并用有限容量的缓存复用已加载数据。预期可降低内存占用和启动加载成本，减少频繁换装时的重复加载，改善同时安装大量形态键 MOD 时的使用体验。 | 后续版本择机实施。届时明确加载时机、缓存容量、淘汰策略、换装行为、热重载及资源生命周期管理。 |
-| P3 | Open | **TR-01 · 装备主画面兼容性。** 旧男性 001 有回退到原形的绘制。其共享索引缓冲区间的识别问题（IB-001）一并跟踪。[兼容性结案](../MHWI-BlendShapeResearch/docs/report/old%20archive/Compatibility-Milestone.md) · [IB-001 记录](../MHWI-BlendShapeResearch/data/task004/issues.json) | 收到具体装备、作品及可复现画面，或负责人决定扩大支持范围时，核查对应绘制。 |
+| P3 | Open | **TR-01 · 装备主画面兼容性。** 旧男性 001 有回退到原形的绘制。其共享索引缓冲区间的识别问题（IB-001）一并跟踪。另已支持标准颜色 VS、三个渲染目标、写深度的前向组合。[腰部 004 毛球](../MHWI-BlendShapeResearch/data/debug-waist-004-big-20261217/README.md)的 LOD 0 序号 9 在 WARP 和硬件离线测试中通过，2026-12-18 负责人反馈 `Big` 实测通过。[兼容性结案](../MHWI-BlendShapeResearch/docs/report/old%20archive/Compatibility-Milestone.md) · [IB-001 记录](../MHWI-BlendShapeResearch/data/task004/issues.json) | 收到具体装备、作品及可复现画面，或负责人决定扩大支持范围时，核查对应绘制。 |
 | P3 | Deferred | **TR-06 · 阴影随形变更新。** 当前主画面装备可形变，投到受影面上的阴影仍沿用基础轮廓。[兼容性结案](../MHWI-BlendShapeResearch/docs/report/old%20archive/Compatibility-Milestone.md) | 需要支持动态阴影时，以同一姿态下调权和归零后的实际投影作为验收依据。 |
 | P3 | Deferred | **多客户端仲裁** 具体规则：未被占用的形态键允许申请控制。更高优先级的客户端可以接管。相同优先级时，当前控制者优先，避免反复争抢。客户端结束控制时主动释放。已失去控制权的客户端不得继续写入或恢复旧权重。仲裁粒度为单个形态键，而不是整个子网格、装备部位或者 Runtime。 | 以后有需要调用api的再说。 |
 
 ## 面板的开发与跟踪事项
 
-2026-12-16，负责人通过 [PR-006 简化实机验收](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md)，[Panel Refactoring 全部六单](../MHWI-BlendShapeResearch/docs/task/PanelRefactoring/Panel.md)已关闭。该阶段保留 P5 实现、自动保存及显隐参数（发现 50 ms、续期 16 ms、有效期 100 ms）。以下两项现场问题独立跟踪，不追加本轮测试或专项优化。
+2026-12-16，负责人通过 [PR-006 简化实机验收](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md)，[Panel Refactoring 全部六单](../MHWI-BlendShapeResearch/docs/task/PanelRefactoring/Panel.md)已关闭。P5 的显隐参数保持不变（发现 50 ms、续期 16 ms、有效期 100 ms）。后续装备配置已改为手动保存，自动表情总开关仍独立自动保存。
+
+[Camare-006](../MHWI-BlendShapeResearch/docs/task/Camare/Camare-006.md) 已关闭。面板后台每轮最多读取 128 个键名，读完后再显示列表，给镜头快照续期留出时间。2026-12-17 负责人确认反复切换到头部时镜头不再异常回转。
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
 | P1 | Closed | **面板直接绑定。** 勾选目标键即授权驱动。[CS-EXP-003](../MHWI-BlendShapeResearch/docs/task/FacialExpressionCutSence/Cutscene-003.md) | 已通过 ImGui 离线回归。 |
 | P2 | Closed | **长列表滚到底部卡顿。** [原始现场记录](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#操作体验与已知现象)曾显示 10 FPS。Panel 已按实际显示范围和成员控制状态回读权重，避免遍历焦点与可见行之间的间隔。[排查与回归记录](../MHWI-BlendShapeResearch/data/debug-panel-1217/README.md) | 2026-12-17 负责人自行替换 DLL，实机确认帧率改善、功能无回归。未提供优化后具体帧率。 |
-| P2 | Open | **集会区域菜单预览脸部重叠。** 在「移动至集会区域」预览中，原生脸与自制脸重叠，面板提示角色快照暂不可用、没有有效穿戴。选择存档和进入主存档后显示正常。[场景对照](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#集会区域菜单预览) | 需要支持该预览，或同类问题影响主存档时，再核对角色识别与显隐范围。 |
+| P2 | Closed | **集会区域菜单预览脸部重叠。** [原始现象](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#集会区域菜单预览)发生在进入「移动至集会区域」时。Runtime 现按标题场景选择唯一有效预览角色，同一角色的菜单变化不再中断显隐。[PCI-004](../MHWI-BlendShapeResearch/docs/task/PreviewCharacterInstance/PCI-004.md) | 2026-12-18 负责人确认选档与集会菜单往返、快速切档及取消重进均无异常。原闪烁本次未复现。 |
 | P2 | Open | **TR-09 · 面板呈现队列。** 更换呈现队列后，面板可能继续向旧队列提交。受测设置中尚无触发记录。[技术审查](../MHWI-BlendShapeResearch/docs/review/post-compatibility-technical-review.md) | 在支持的设置下切换显示配置并能复现面板故障时，记录设置并核对队列是否更换。 |
 | P3 | Closed | **Panel 手动保存机制。** [Feat-001](../MHWI-BlendShapeResearch/docs/task/Feat-001.md) 的未保存修改仅在当前面板编辑会话内有效。每次保存成功后更新回滚基准，「放弃修改并关闭」仅撤销后续未保存的修改。 | 2026-12-17 负责人确认 FEAT-EXP-003 回滚修订版实机验收通过，工单已关闭。 |
 | P3 | Deferred | **UX-03 · 面板独立发展。** 当前面板用于公开 API 测试。[面板说明](panel/README.md) | 功能扩展和界面改进待有具体使用需求时单独排期。影响现有测试功能的故障按实际影响跟踪。 |

@@ -4,7 +4,7 @@
 
 默认驱动本地主角。标题场景中，Runtime 只驱动当前唯一开启 Draw 的有效预览角色。同一角色从选档进入集会区域菜单时，菜单变化本身不会重置形态键。每次仅驱动一个角色。使用自动表情时请配套更新 [Panel](panel/README.md)。
 
-已在普通和画廊选档、基地及两部画廊影片中实测。同次游戏由在线转离线后，自动表情无需重新绑定，手动权重可能归零。启动即离线和多人同屏尚未实测。[角色选择验收范围](facial_expression/README.md#共用角色选择验收)
+已在普通选档、集会区域菜单、画廊选档、基地及两部画廊影片中实测。同次游戏由在线转离线后，自动表情无需重新绑定，手动权重可能归零。启动即离线和多人同屏尚未实测。[角色选择验收范围](facial_expression/README.md#共用角色选择验收)
 
 **AI 辅助声明**　本仓库由 Mi1ice 维护。OpenAI 的 AI 编程助手 Codex 参与了本仓库的开发和文档编写。
 
@@ -28,7 +28,7 @@ SDK包（`sdk`）：提供校验器、API 头文件及示例。供开发使用�
 
 ## 其它工具
 
-[API 测试面板](panel/README.md)（`api-test-panel`）提供「装备形态键」「自动表情」「脸发显隐」三页。原生采集 Hook 创建失败时，面板支持自动和手动重试。
+[API 测试面板](panel/README.md)（`api-test-panel`）提供「装备形态键」「自动表情」「脸发显隐」三页。按 **Del** 打开面板，在普通游戏场景中可旋转、升降和缩放预览镜头。要保留装备修改，请点击「保存配置」或在关闭时选择「保存并关闭」。原生采集 Hook 创建失败时，面板支持自动和手动重试。
 
 当前分支的[表情模块](facial_expression/README.md#执行适配层)可将下颌开合、中央分唇和左右眼闭合映射到装备形态键。正式 Panel 已在受测装备上通过[实机验收](facial_expression/README.md#正式-panel-实机验收)，覆盖多目标驱动、手动互斥、原权重恢复和表情过渡，并完成性能采样。
 
@@ -55,15 +55,17 @@ SDK包（`sdk`）：提供校验器、API 头文件及示例。供开发使用�
 
 在 Blender 的 **网格数据属性 → 形态键** 中设置勾选和锁定状态。打开 **文件 → 导出 → MHW Model Editor → MHW MOD3**，选择目标集合并勾选 **同时导出装备形态键**。先校验，再成对安装本次导出的 MOD3 和 V4 `.mhwishape`。[作者工具使用教程](docs/AUTHOR.md#设置形态键并联合导出)
 
-整个模型没有独立通道时，联合导出仍会写出零块 V4，安装时用它替换旧文件。改动已加载子网格的形态键且 MOD3 几何一致时，可以使用面板的 **重载当前子网格**。替换 MOD3 或增减整个子网格目标时需完整退出游戏后安装并重新启动。热重载失败会保留上次可用的预览和权重。历史锁甲示例及逐点参考保留在源码与离线夹具中。 [安装与热重载](docs/AUTHOR.md#安装和重载)
+整个模型没有独立通道时，联合导出仍会写出零块 V4，安装时用它替换旧文件。若 MOD3 几何未变，点击面板的 **重载形态键** 可更新所选子网格，或依次更新当前部位已加载形态键的全部子网格。替换 MOD3 或增减整个子网格目标时，须完整退出游戏后安装并重新启动。[安装与热重载](docs/AUTHOR.md#安装和重载)
+
+如果滑块数值改变但装备外形不变，可临时开启[绘制诊断日志](docs/AUTHOR.md#绘制诊断日志)排查。日志默认关闭。
 
 使用 `check_equipment_shapes.exe <暂存的 nativePC 根目录>` 检查实际模型、LOD 0 序号及键名，或追加 `--mesh <模型相对路径> <LOD 0 序号>` 查询单个目标。文件上限 64 MiB（含头和块目录），每块 32 MiB，每目标最多 1,024 个键、64 MiB 展开位移。 [校验器命令与输出示例](docs/AUTHOR.md#用正式校验器核对)
 
-有关文件头、块目录和形态键编码，见 [V4 文件格式参考](docs/MHWISHAPE-V4.md)。
+有关文件头、块目录和形态键编码，见 [V4 文件格式参考](docs/MHWISHAPE-V4.md)。历史锁甲示例及逐点参考保留在源码与离线夹具中。
 
 ## 构建与接入
 
-开发文档 · [总体架构](docs/architecture/Overview.md) · [自动表情架构](docs/architecture/FacialExpression.md) · [表情技术规范](docs/standards/FacialExpression.md) · [装备 API](docs/API.md) · [产品待办](BACKLOG.md)
+开发文档 · [总体架构](docs/architecture/Overview.md) · [Runtime 技术规范](docs/standards/Runtime.md) · [自动表情架构](docs/architecture/FacialExpression.md) · [表情技术规范](docs/standards/FacialExpression.md) · [装备 API](docs/API.md) · [产品待办](BACKLOG.md)
 
 安装 Visual Studio x64 C++ 工具链和 Windows SDK，在 x64 开发者 PowerShell 中从仓库根目录运行以下命令。
 

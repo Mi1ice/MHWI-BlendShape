@@ -49,4 +49,40 @@ $LASTEXITCODE
 
 首次安装、替换 MOD3（包括改变锁定键的烘焙结果）、增加或移除整个子网格目标时，完整退出游戏，将同次导出的已校验文件安装到游戏内对应的 `nativePC/pl/…` 目录，然后重新启动。
 
-若只改动一个**已经加载**的子网格，且 MOD3 几何仍一致，先保留上一份 V4，在暂存目录重新导出、校验，再更新安装目录中的 V4。选中该目标，点击面板的 **重载当前子网格**。目录会重新读取，只更新请求块；同名键保留原权重，新键从零开始，兄弟目标仍沿用原预览。多个目标有改动时分别操作。成功后 API 客户端须重取该部位句柄并按名字选择键。读不到文件、块损坏、几何不符或超预算时，检查返回状态，保留上次成功的预览并修复后重试。[API 返回值](API.md)
+只改动**已经加载**的子网格形态键且 MOD3 几何未变时，先备份上一份 V4，在暂存目录重新导出并校验，再覆盖安装目录中的 V4。在「装备形态键」页选择部位，点击 **重载形态键**。
+
+- 选择「全部子网格」时，面板依次重载当前部位已加载形态键的所有子网格。名称搜索和「只显示非0」不会缩小重载范围。
+- 选择具体子网格时，只更新这一项。需要单独验证某个目标时可用此方式。
+- 成功项按同名键保留权重。新键从零开始，面板会为有手动配置的键恢复配置值。部分失败时，成功项已更新，失败项保留原预览和权重。检查文件、几何及预算后重试。
+
+直接调用 API 时，每次成功重载都会使该部位的旧句柄失效。继续操作前须重新获取句柄并按键名定位。[API 返回值](API.md)
+
+## 绘制诊断日志
+
+如果校验器能找到目标键，面板调权后外形却没有变化，可临时开启 Runtime 日志。先退出游戏并保持 Steam 运行，在游戏根目录打开 PowerShell，执行以下命令。
+
+```powershell
+$log = Join-Path $env:TEMP ("MHWI-BlendShape-{0}.log" -f (Get-Date -Format yyyyMMdd-HHmmss-fff))
+$previous = $env:MHWI_OBSERVER_LOG
+try {
+    $env:MHWI_OBSERVER_LOG = $log
+    Start-Process -FilePath .\MonsterHunterWorld.exe -WorkingDirectory $PWD.Path
+} finally {
+    $env:MHWI_OBSERVER_LOG = $previous
+}
+$log
+```
+
+Runtime 只在启动时读取 `MHWI_OBSERVER_LOG`，默认关闭。上面的命令打印本次日志路径，并恢复当前终端的原设置。若没有生成文件，请确认游戏已完全退出后再从此窗口启动，并检查 Runtime 是否加载。自定路径时请使用已有的可写目录，同名文件会被覆盖。完整日志增长较快，可能包含进程地址等信息，建议短时复现并只分享相关行。
+
+调节目标键并保持几秒，退出游戏后在同一窗口执行 `Select-String -LiteralPath $log -Pattern 'draw_skipped'`。按 `part` 和 `lod0` 找到对应部位与子网格，再看 `reason`。
+
+| 原因 | 含义 |
+| --- | --- |
+| `unsupported_pipeline` | 绘制管线或绑定布局不在支持范围内。可对照顶点着色器摘要 `vs`、渲染目标数 `rt`、深度格式 `dsv`、`depth_write` 和 `depth_func`。 |
+| `pipeline_metadata_missing` / `unsupported_position_layout` | 缺少管线信息，或顶点位置布局不受支持。 |
+| `unverified_root` | 无法确认模型根参数。比较 `pso_slot` 和 `bound_slot`，其中 `-1` 表示未知。 |
+| `ambiguous_draw` / `owner_mismatch` | 无法唯一确定绘制，或无法确认绘制属于当前目标。 |
+| `weight_slots_exhausted` / `fence_unavailable` | 暂无可复用的权重槽，或无法确认 GPU 完成进度。 |
+
+`draw_skipped` 每 120 帧采样一次，同一帧可有多条。它只覆盖已匹配几何且收到调权请求的部分跳过原因，已识别的 D16 阴影不记录。字段取决于可用信息。`requested=1` 仅表示收到过请求，零权重也可能出现。没有记录也不能证明画面已形变。

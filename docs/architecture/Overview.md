@@ -10,7 +10,7 @@
 | 语义信号层（`facial_expression/semantic/`） | 信号请求和同一姿态的几何测量 | 给出所需测量，计算 `jawOpen`、`lipOpen`、`blink.L/R` 强度并逐路返回状态。 |
 | 表情映射层（`facial_expression/mapping/`） | 显式绑定及同一次求值的语义信号 | 合并语义请求，逐键返回状态与目标权重。 |
 | 执行适配层（`facial_expression/execution/`） | 用户绑定、当前穿戴、选择句柄、键目录与原生采集入口 | 解析当前目标，按穿戴和键保存原权重，通过通用接口批写和恢复。 |
-| Panel（`MHWI-BlendShape-Panel.dll`） | 用户操作与装备 C API | 管理模型配置、手动权重读写、预览重载、原生采集与自动会话，执行手动互斥和基础脸发显隐。 |
+| Panel（`MHWI-BlendShape-Panel.dll`） | 用户操作与装备 C API | 管理预览镜头、模型配置、手动权重读写、预览重载、原生采集与自动会话，执行手动互斥和基础脸发显隐。 |
 
 ## 角色选择
 
@@ -24,8 +24,10 @@ Panel 的手动预览经装备客户端调用 Runtime 的 C API，其他 MOD 也
 
 ## 权重与绘制
 
-Panel 依据 Runtime 的同轮角色快照合并五槽显隐请求。[显隐授权](../../panel/FaceHair.hpp)只供基础脸、头发和眼部反光的[绘制入口](../../panel/FaceHairHooks.hpp)使用。现场核验归属与有效期，失败即原调。装备形变和角色选择仍由 Runtime 负责。内置显隐仍待联合实机验证。
+Panel 依据 Runtime 的同轮角色快照合并五槽显隐请求。[显隐授权](../../panel/FaceHair.hpp)只供基础脸、头发和眼部反光的[绘制入口](../../panel/FaceHairHooks.hpp)使用。现场核验归属与有效期，失败即原调。装备形变和角色选择仍由 Runtime 负责。[显隐实测范围](../../panel/README.md#脸发显隐与旧版迁移)
 
 请求权重是所有客户端共用的值。Runtime 在帧边界采样。多网格组等待绘制前提时，保留同穿戴同版本的上一帧样本，无可用样本时使用零值。请求接受、权重读回和某一帧实际采用该值各有独立的验证点。 [批量采样](../../runtime/src/equipment_weights.inc) · [绘制录制与提交](../../runtime/src/equipment_runtime.cpp)
+
+Runtime 按[管线特征](../../runtime/src/equipment_draw_pipeline.h)区分深度与颜色配对绘制、独立前向绘制。标准颜色顶点着色器用于前向绘制时，须有三个渲染目标，启用 D32_FLOAT 深度测试、写入深度且比较函数为 `GREATER_EQUAL`。管线和当前绑定的根签名都须确认模型参数位于槽 21。几何匹配、归属与唯一性检查仍然适用。[绘制诊断日志](../AUTHOR.md#绘制诊断日志)只记录部分跳过原因，不改变绘制判定。
 
 涉及语义、映射或目标驱动模式的变更遵循[表情技术规范](../standards/FacialExpression.md)。当前可用范围与操作见[表情模块说明](../../facial_expression/README.md)和[面板说明](../../panel/README.md)。
