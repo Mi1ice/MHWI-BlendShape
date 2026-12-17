@@ -145,6 +145,25 @@ void checkAutomatic(const cfg::fs::path& root, panel::EquipmentApi api, Sample s
     assert(tick());
     driven();
     auto& session = *state.session;
+    // Edit a previously unconfigured key and let a new binding take it over.
+    // Discard must release that control before restoring the pre-edit request.
+    const m::Target extra{gear.part, 0, gear.model, aa.second};
+    const auto originalBytes = readConfig(files, gear).original;
+    assert(MHWI_SetEquipmentKey(id().generation, 0, 1, .43f));
+    binding(false);
+    assert(tick() && !session.Controls(id().wear, eye));
+    view.refreshPreview();
+    view.edit(1, .73f);
+    assert(tick() && request(id().generation, 0, 1) == .73f);
+    view.binding(id(), aa, BlinkLeft, true);
+    assert(tick() && session.Controls(id().wear, extra));
+    view.discard();
+    assert(tick() && !view.unsaved && !session.Controls(id().wear, extra));
+    assert(session.Controls(chest.wear, lips) && config.current(gear.part)->value.equipment == original);
+    Sleep(260);
+    assert(tick() && request(id().generation, 0, 1) == .43f && readConfig(files, gear).original == originalBytes);
+    driven();
+    std::puts("PASS Feat-001 discard releases new control, restores unconfigured original and resumes saved binding");
     for (bool fail : {false, true}) {
         if (fail) refusedWaist = id().generation;
         binding(false);
@@ -166,6 +185,7 @@ void checkAutomatic(const cfg::fs::path& root, panel::EquipmentApi api, Sample s
     }
     std::puts("PASS PR004 T10 unbind+bind in one drain, accepted and rejected restore, independent body, fresh read before drive");
 
+    config.saveAll();
     auto toggle = [&] {
         view.automatic(false);
         checkCommand("off", cfg::preferences, false);
@@ -303,7 +323,9 @@ void checkAutomatic(const cfg::fs::path& root, panel::EquipmentApi api, Sample s
     assert(tick() && state.error == Error::None && config.unsaved().empty());
     view.refreshPreview();
     view.edit(1, .33f, true);
-    assert(tick() && tick() && config.unsaved().empty());
+    assert(tick() && tick() && view.unsaved && readConfig(files, gear).equipment == original);
+    config.saveAll();
+    assert(tick() && config.unsaved().empty());
     original.manual[aa] = .33f;
     assert(readConfig(files, gear).equipment == original);
     std::printf("driving disk=%s\n", readConfig(files, gear).original->c_str());
@@ -317,6 +339,7 @@ void checkAutomatic(const cfg::fs::path& root, panel::EquipmentApi api, Sample s
     assert(request(id().generation, 1, 1) == .8f);
     binding(false);
     assert(tick() && !session.Controls(id().wear, eye) && request(id().generation, 1, 1) == .25f);
+    config.saveAll();
     original.bindings.clear();
     assert(tick() && readConfig(files, gear).equipment == original);
     assert(MHWI_SetEquipmentKey(id().generation, 1, 1, .51f));
@@ -341,7 +364,9 @@ void checkAutomatic(const cfg::fs::path& root, panel::EquipmentApi api, Sample s
     std::puts("PASS PR004 T02/T06/T08 0.25 -> 0.8 -> reorder -> 0.25, external 0.51, restore after query failure, isolation and A-B-A");
 
     binding(true);
-    assert(tick() && tick());
+    assert(tick() && view.unsaved);
+    config.saveAll();
+    assert(tick());
     driven();
     refusedWaist = id().generation;
     view.automatic(false);
@@ -375,6 +400,8 @@ void checkAutomatic(const cfg::fs::path& root, panel::EquipmentApi api, Sample s
     view.binding(config.current(body.part)->id, aa, LipOpen, false);
     view.automatic(false);
     assert(!tick() && state.session->Entries().empty());
+    assert(view.unsaved == 2);
+    config.saveAll();
     files.saved.clear();
     assert(!tick() && files.saved.size() == 3 && files.saved.front() == cfg::preferences);
     view.automatic(true);
@@ -387,25 +414,29 @@ void checkAutomatic(const cfg::fs::path& root, panel::EquipmentApi api, Sample s
     assert(!tick() && !tick() && !state.enabled && view.failedSave == cfg::preferences);
     assert(readConfig(files, cfg::preferences).automatic && view.configurationError.find("Panel.json") != std::string::npos);
     assert(SetFileAttributesW(pref.c_str(), FILE_ATTRIBUTE_NORMAL));
-    config.retry(cfg::preferences);
+    config.retryPreference();
     assert(!tick() && !readConfig(files, cfg::preferences).automatic);
     assert(SetFileAttributesW(json.c_str(), FILE_ATTRIBUTE_READONLY));
     binding(true);
-    assert(!tick() && !tick() && view.failedSave == gear && readConfig(files, gear).equipment.bindings.empty());
+    assert(!tick() && view.unsaved && !view.failedSave);
+    config.saveAll();
+    assert(!tick() && view.failedSave == gear && readConfig(files, gear).equipment.bindings.empty());
     const auto unsavedBinding = config.unsaved().at(gear);
     equip(0xa50000, "pl/f_equip/b/wst/mod/b.mod3", {1}, gear.part);
     assert(!tick() && state.session->Entries().empty());
     equip(0x1150000, gear.model.c_str(), {1, 0, 0, 0, 0, 0, 1}, gear.part);
-    assert(!tick() && state.session->Entries().size() == 1 && config.unsaved().at(gear).bytes == unsavedBinding.bytes);
+    assert(!tick() && state.session->Entries().empty() && !view.unsaved);
+    binding(true);
+    assert(!tick() && config.unsaved().at(gear).bytes == unsavedBinding.bytes);
     assert(SetFileAttributesW(json.c_str(), FILE_ATTRIBUTE_NORMAL));
     seed(files, gear, {});
-    config.retry(gear);
+    config.saveAll();
     assert(!tick() && config.unsaved().at(gear).write.error == Error::Conflict);
     assert(readConfig(files, gear).equipment == cfg::Equipment{});
     assert(files.save(gear, readConfig(files, gear).original, *unsavedBinding.original) == Error::None);
-    config.retry(gear);
+    config.saveAll();
     assert(!tick() && !view.unsaved && readConfig(files, gear).original == unsavedBinding.bytes);
-    std::puts("PASS PR004 T08 read-only preference and binding, pending rewear, conflict and retry");
+    std::puts("PASS PR004 T08 read-only preference and binding, discard on rewear, conflict and retry");
     std::ofstream(pref) << "broken";
     seed(files, gear, {{}, {{wide1, BlinkLeft}}});
     config = {};

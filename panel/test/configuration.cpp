@@ -137,8 +137,8 @@ struct Client {
         CHECK(slot);
         return *slot;
     }
-    Error edit(Equipment data, Tick now = 0, bool final = true) {
-        return config.edit(head().id, std::move(data), now, final, ok);
+    Error edit(Equipment data) {
+        return config.edit(head().id, std::move(data), ok);
     }
     void flush(Tick now = 0) { config.flush(disk, now); }
 };
@@ -149,6 +149,7 @@ void pathsAndFormat(const fs::path& root) {
     c.tick();
     CHECK(c.head().ready() && !fs::exists(root / "nativePC"));
     CHECK(c.edit({{}, {}, true}) == Error::None);
+    c.config.saveAll();
     c.flush();
     CHECK(fs::exists(path(c.disk, a)) && !fs::exists(root / "nativePC" / a.model));
     c.wear(b, 2, 3, 1);
@@ -156,6 +157,7 @@ void pathsAndFormat(const fs::path& root) {
     c.tick();
     CHECK(!c.head().value.equipment.hideFaceHair && !fs::exists(path(c.disk, b).parent_path()));
     CHECK(c.edit(sample) == Error::None);
+    c.config.saveAll();
     c.flush();
     Document got;
     CHECK(c.disk.load(a, got) == Error::None && got.equipment.hideFaceHair && got.equipment.manual.empty());
@@ -223,7 +225,7 @@ void invalidFiles(const fs::path& root) {
     c.tick();
     unsigned calls = 0;
     auto edit = [&](const Equipment& value) {
-        return c.config.edit(c.head().id, value, 0, true, [&] { ++calls; return Error::None; });
+        return c.config.edit(c.head().id, value, [&] { ++calls; return Error::None; });
     };
     Equipment many;
     for (unsigned i = 0; i < maxEntries; ++i) many.manual[{0, std::to_string(i)}] = .5f;
@@ -231,6 +233,7 @@ void invalidFiles(const fs::path& root) {
     CHECK(edit(many) == Error::None);
     many.bindings[left] = Rule::BlinkLeft;
     CHECK(edit(many) == Error::Limit && calls == 1);
+    c.config.saveAll();
     c.flush();
     Document loaded;
     CHECK(c.disk.load(b, loaded) == Error::None && loaded.equipment.manual.size() == maxEntries);
@@ -248,6 +251,7 @@ void invalidFiles(const fs::path& root) {
     CHECK(edit({{}, {{left, Rule::JawOpen}}}) == Error::Invalid);
     CHECK(edit({{{{0, "\xff"}, 1.f}}}) == Error::Invalid && calls == 1);
     CHECK(edit({{{{1, name}, 1.f}}}) == Error::None && calls == 2);
+    c.config.saveAll();
     c.flush();
     CHECK(c.disk.load(file, loaded) == Error::None && loaded.original->size() == maxBytes);
     std::printf("PASS T03 %zu malformed files isolated, 8192 entries=%zu bytes, 1 MiB exact, oversized/escaped edits rejected before execution\n", bad.size(), size);
@@ -261,47 +265,32 @@ void capacity(const fs::path& root) {
     const auto before = get(path(c.disk, a));
     auto change = sample;
     change.hideFaceHair = false;
-    CHECK(c.config.edit(c.head().id, change, 0, true, [] { return Error::Rejected; }) == Error::Rejected);
+    CHECK(c.config.edit(c.head().id, change, [] { return Error::Rejected; }) == Error::Rejected);
     CHECK(c.config.unsaved().empty() && c.head().value.equipment == sample);
     for (unsigned i = 0; i < maxPending; ++i) {
         c.wear({MHWI_HEAD, "pl/f_equip/" + std::to_string(i) + "/helm/mod/x.mod3"}, i + 3, i + 4);
         c.tick();
-        CHECK(c.edit(sample) == Error::None);
+        CHECK(c.edit(sample) == Error::None && c.config.dirtyCount() == 1);
     }
     const auto previous = c.config.unsaved().at(c.head().id.file);
-    CHECK(c.config.edit(c.head().id, change, 0, true, [] { return Error::Stale; }) == Error::Stale);
+    CHECK(c.config.edit(c.head().id, change, [] { return Error::Stale; }) == Error::Stale);
     CHECK(c.config.unsaved().at(c.head().id.file).version == previous.version);
     auto merged = sample;
     merged.manual[left] = merged.manual[right] = .75f;
-    CHECK(c.edit(merged, 10, false) == Error::None);
+    CHECK(c.edit(merged) == Error::None);
     const auto& updated = c.config.unsaved().at(c.head().id.file);
-    CHECK(updated.version > previous.version && updated.write.due == 10 + mergeMs);
-    CHECK(updated.bytes == serialized(c.head().id.file, merged) && c.config.unsaved().size() == maxPending);
+    CHECK(updated.version > previous.version && updated.write.due == never);
+    CHECK(updated.bytes == serialized(c.head().id.file, merged) && c.config.dirtyCount() == 1);
     c.wear(a, 55, 56);
     c.tick();
-    const auto queued = c.config.unsaved();
-    const auto active = c.consumer.active;
-    const auto hidden = c.consumer.hidden;
-    unsigned calls{};
-    auto execute = [&] { ++calls; return Error::None; };
-    for (int i = 0; i < 4; ++i) {
-        auto next = sample;
-        if (!i) next.manual[left] = next.manual[right] = .7f;
-        if (i == 1) next.bindings[missingKey] = Rule::BlinkLeft;
-        if (i == 2) next.bindings.erase(left);
-        if (i == 3) next.hideFaceHair = false;
-        CHECK(c.config.edit(c.head().id, next, 1, true, execute) == Error::Capacity);
-    }
-    CHECK(c.config.setAutomatic(false, 1, execute) == Error::Capacity);
-    CHECK(!calls && c.config.automatic() && c.head().value.equipment == sample && !c.disk.writes);
-    CHECK(active == c.consumer.active && hidden == c.consumer.hidden);
-    CHECK(get(path(c.disk, a)) == before && !fs::exists(path(c.disk, preferences)));
-    CHECK(c.config.unsaved().size() == maxPending);
-    for (const auto& [file, old] : queued) {
-        const auto& item = c.config.unsaved().at(file);
-        CHECK(old.version == item.version && old.bytes == item.bytes && old.write.due == item.write.due);
-    }
-    std::printf("PASS T04 %zu pending paths, existing path merged, 5 new-path refusals with zero calls, failed and stale reservations released\n", maxPending);
+    CHECK(!c.config.dirtyCount() && c.head().value.equipment == sample);
+    CHECK(c.edit(change) == Error::None);
+    CHECK(c.config.setAutomatic(false, 1, ok) == Error::None);
+    c.config.discardAll();
+    c.flush(1);
+    CHECK(!c.config.automatic() && c.disk.writes == 1 && c.config.unsaved().empty());
+    CHECK(c.head().value.equipment == sample && get(path(c.disk, a)) == before);
+    std::puts("PASS T04 swaps retire old drafts, failed and stale edits isolated, discard preserves preference");
 }
 
 BOOL WINAPI createCompetitor(LPCWSTR from, LPCWSTR to, DWORD flags) {
@@ -314,41 +303,46 @@ void conflicts(const fs::path& root) {
     Client c(root);
     c.wear(a, 1, 1);
     c.tick();
-    CHECK(c.edit(sample, 1, false) == Error::None);
+    CHECK(c.edit(sample) == Error::None);
+    c.config.saveAll();
     const auto first = c.config.unsaved().at(a);
     auto second = sample;
     second.hideFaceHair = false;
-    CHECK(c.edit(second, 2, false) == Error::None);
-    c.config.acknowledge(a, first, Error::Io, 3);
+    CHECK(c.edit(second) == Error::None);
+    c.flush(3);
+    CHECK(get(path(c.disk, a)) == first.bytes && c.head().value.original == first.bytes);
+    c.config.acknowledge(a, first.version, Error::Io, 4);
     CHECK(c.config.unsaved().at(a).write.error == Error::None);
-    CHECK(c.disk.save(a, first.original, first.bytes) == Error::None);
-    c.config.acknowledge(a, first, Error::None, 4);
     CHECK(c.config.unsaved().at(a).version > first.version);
     c.wear(b, 2, 2);
     c.tick();
-    CHECK(c.config.unsaved().at(a).write.due == 0);
+    CHECK(c.config.unsaved().empty());
     c.wear(a, 3, 3);
     c.tick();
-    CHECK(c.head().id.wear == 3 && c.head().value.equipment == second);
+    CHECK(c.head().id.wear == 3 && c.head().value.equipment == sample);
+    CHECK(c.edit(second) == Error::None);
     const auto file = path(c.disk, a);
     CHECK(SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_READONLY));
+    c.config.saveAll();
     for (Tick time : {0, 500, 1000, 3000, 7000, 20000}) c.flush(time);
     CHECK(c.disk.writes == 5 && c.config.unsaved().at(a).write.due == never);
     CHECK(get(file) == first.bytes && !c.config.diagnostic().empty());
     CHECK(SetFileAttributesW(file.c_str(), FILE_ATTRIBUTE_NORMAL));
-    c.config.retry(a);
+    c.config.saveAll();
     c.flush();
     CHECK(c.config.unsaved().empty() && get(file) == serialized(a, second));
     CHECK(c.edit(sample) == Error::None);
-    c.config.acknowledge(a, first, Error::None, 8);
+    c.config.acknowledge(a, first.version, Error::None, 8);
     CHECK(c.head().value.original == serialized(a, second));
     put(file, "external");
+    c.config.saveAll();
     c.flush();
     CHECK(c.config.unsaved().at(a).write.error == Error::Conflict && get(file) == "external");
     c.wear(b, 4, 4);
     c.tick();
     CHECK(c.edit(sample) == Error::None);
     c.disk.publish = createCompetitor;
+    c.config.saveAll();
     c.flush();
     CHECK(get(path(c.disk, b)) == "other" && c.config.unsaved().at(b).write.error == Error::Conflict);
     for (const auto& entry : fs::recursive_directory_iterator(root)) CHECK(entry.path().extension() != ".tmp");
@@ -371,21 +365,110 @@ void conflicts(const fs::path& root) {
     repeat.tick();
     CHECK(repeat.edit(second) == Error::None);
     const auto old = repeat.config.unsaved().at(a);
+    repeat.config.saveAll();
     repeat.flush();
     CHECK(repeat.edit(sample) == Error::None);
+    repeat.config.saveAll();
     repeat.flush();
     CHECK(repeat.config.unsaved().empty() && get(target) == serialized(a, sample));
     auto latest = sample;
     latest.manual[left] = .5f;
     CHECK(repeat.edit(latest) == Error::None);
-    repeat.config.acknowledge(a, old, Error::None, 9);
+    repeat.config.acknowledge(a, old.version, Error::None, 9);
     CHECK(repeat.head().value.original == serialized(a, sample));
     put(target, old.bytes);
+    repeat.config.saveAll();
     repeat.flush();
     CHECK(get(target) == old.bytes && repeat.config.unsaved().at(a).write.error == Error::Conflict);
     CHECK(repeat.config.unsaved().at(a).bytes == serialized(a, latest));
     std::puts("PASS T05 repeated receipt after content roundtrip preserves external file and pending edit");
     std::puts("PASS T05 A-B-A, old receipts, read-only replacement + 3 retries, manual retry, external change, first-create race, late read discarded");
+}
+
+void manualSave(const fs::path& root) {
+    Client c(root);
+    c.wear(a, 1, 1);
+    c.tick();
+    CHECK(c.edit(sample) == Error::None);
+    c.flush(60000);
+    CHECK(!c.disk.writes && c.config.delay(60000, false) == idleMs);
+    c.wear(b, 2, 2);
+    c.tick();
+    CHECK(c.edit(sample) == Error::None);
+    CHECK(c.config.setAutomatic(false, 1, ok) == Error::None);
+    c.flush(60001);
+    CHECK(c.disk.writes == 1 && c.config.dirtyCount() == 1);
+    ++c.live.target_id;
+    c.tick();
+    CHECK(!c.config.dirtyCount() && c.head().value.equipment == Equipment{});
+    c.wear(a, 3, 3);
+    c.wear(body, 4, 4);
+    c.tick();
+    CHECK(c.head().value.equipment == Equipment{} && !fs::exists(path(c.disk, a)));
+    CHECK(c.edit(sample) == Error::None);
+    CHECK(c.config.edit(c.config.current(body.part)->id, sample, ok) == Error::None);
+    Client restart(root);
+    restart.wear(a, 1, 1);
+    restart.tick();
+    CHECK(!restart.config.automatic() && restart.head().value.equipment == Equipment{});
+
+    c.config.saveAll();
+    auto next = sample;
+    next.manual[left] = .75f;
+    next.bindings.clear();
+    next.hideFaceHair = false;
+    CHECK(c.edit(next) == Error::None);
+    put(path(c.disk, body), "external");
+    c.flush();
+    CHECK(get(path(c.disk, a)) == serialized(a, sample) && get(path(c.disk, body)) == "external");
+    CHECK(c.head().value.equipment == next && c.config.dirtyCount() == 2);
+    CHECK(c.config.unsaved().at(body).write.error == Error::Conflict);
+    c.flush(100000);
+    CHECK(c.disk.writes == 3);
+    c.config.discardAll();
+    c.tick();
+    CHECK(c.config.unsaved().empty() && c.head().value.equipment == sample);
+    CHECK(c.config.current(body.part)->value.equipment == Equipment{} && get(path(c.disk, body)) == "external");
+    fs::remove(path(c.disk, body));
+    CHECK(c.config.edit(c.config.current(body.part)->id, sample, ok) == Error::None);
+    CHECK(c.edit(next) == Error::None);
+    c.config.saveAll();
+    c.flush();
+    CHECK(c.config.unsaved().empty() && get(path(c.disk, body)) == serialized(body, sample));
+
+    CHECK(SetFileAttributesW(path(c.disk, a).c_str(), FILE_ATTRIBUTE_READONLY));
+    CHECK(c.edit(sample) == Error::None);
+    c.config.saveAll();
+    c.flush();
+    CHECK(c.config.unsaved().at(a).write.error == Error::Io);
+    next.manual[left] = .25f;
+    CHECK(c.edit(next) == Error::None);
+    CHECK(SetFileAttributesW(path(c.disk, a).c_str(), FILE_ATTRIBUTE_NORMAL));
+    c.flush(1000);
+    c.flush(100000);
+    CHECK(c.config.dirtyCount() == 1 && get(path(c.disk, a)) == serialized(a, sample));
+    CHECK(c.head().value.equipment == next && c.head().value.original == serialized(a, sample));
+    c.consumer.batches.clear();
+    c.config.discardAll();
+    c.tick();
+    CHECK(c.head().value.equipment == sample && c.consumer.batches.size() == 1);
+    CHECK(c.consumer.batches[0].size() == 1 && c.consumer.batches[0].at(left) == sample.manual.at(left));
+    CHECK(SetFileAttributesW(path(c.disk, a).c_str(), FILE_ATTRIBUTE_READONLY));
+    CHECK(c.edit(next) == Error::None);
+    c.config.saveAll();
+    c.flush();
+    CHECK(c.config.unsaved().at(a).write.error == Error::Io);
+    CHECK(SetFileAttributesW(path(c.disk, a).c_str(), FILE_ATTRIBUTE_NORMAL));
+    const auto attempts = c.disk.writes;
+    c.config.flush(c.disk, 60000, true);
+    c.config.discardAll();
+    c.flush(60000);
+    CHECK(c.disk.writes == attempts && !c.config.dirtyCount());
+    Client fresh(root);
+    fresh.wear(a, 1, 1);
+    fresh.tick();
+    CHECK(fresh.head().value.equipment == sample);
+    std::puts("PASS Feat-001 discard after partial save, only edited key, exact version on retry, cancelled retry, restart");
 }
 
 void preferencesTest(const fs::path& root) {
@@ -460,7 +543,7 @@ void discovery(const fs::path& root) {
     c.failure = true;
     c.tick();
     CHECK(!c.consumer.target && !c.config.snapshot() && !c.config.current(a.part));
-    CHECK(!c.config.diagnostic().empty() && c.config.edit(id, {}, 1, false, ok) == Error::Stale);
+    CHECK(!c.config.diagnostic().empty() && c.config.edit(id, {}, ok) == Error::Stale);
     c.failure = false;
     c.tick();
     CHECK(c.consumer.target == c.live.target_id && !c.consumer.releases && c.head().id == id);
@@ -505,7 +588,7 @@ void transitions(const fs::path& root) {
     c.wear(a, 1, 10);
     c.tick(300);
     CHECK(out.batches.size() == 4 && out.batches.back().size() == 1 && out.batches.back().contains(missingKey));
-    CHECK(c.config.edit(old, {}, 0, true, ok) == Error::Stale && !out.releases);
+    CHECK(c.config.edit(old, {}, ok) == Error::Stale && !out.releases);
     const auto reads = c.disk.reads;
     c.tick(301); // retained preview
     CHECK(out.batches.size() == 4 && reads == c.disk.reads && c.head().id.generation == 10);
@@ -566,9 +649,9 @@ void measure(const fs::path& root, std::string mode, unsigned rounds, unsigned i
         if (mode == "drag") {
             auto data = sample;
             data.manual[left] = static_cast<float>(i) / rounds;
-            CHECK(c.edit(data, now, i == rounds) == Error::None);
+            CHECK(c.edit(data) == Error::None);
             ++edits;
-            if (i == rounds) c.flush(now);
+            if (i == rounds) { c.config.saveAll(); c.flush(now); }
         }
         auto elapsed = duration<double, std::milli>(steady_clock::now() - start).count();
         total += elapsed;
@@ -604,13 +687,6 @@ int wmain(int argc, wchar_t** argv) {
     measure(root, "swap", 12, idleMs);
     measure(root, "slow", 6, 8);
     measure(root, "drag", 100, 8);
-    Client debounce(root / "debounce");
-    debounce.wear(a, 1, 1);
-    debounce.tick();
-    CHECK(debounce.edit(sample, 5, false) == Error::None);
-    debounce.flush(304);
-    CHECK(!debounce.disk.writes && debounce.config.delay(304, false) == 1);
-    debounce.flush(305);
-    CHECK(debounce.disk.writes == 1 && debounce.config.unsaved().empty());
-    std::puts("PASS T09 no stable I/O or duplicate application, drag coalesced");
+    manualSave(root / "manual");
+    std::puts("PASS T09 no stable I/O or duplicate application, drag saved explicitly");
 }

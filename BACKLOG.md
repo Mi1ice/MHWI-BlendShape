@@ -30,7 +30,7 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 
 ## 面板的开发与跟踪事项
 
-2026-12-16，负责人通过 [PR-006 简化实机验收](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md)，[Panel Refactoring 全部六单](../MHWI-BlendShapeResearch/docs/task/PanelRefactoring/Panel.md)已关闭。保留 P5 实现、自动保存及显隐参数（发现 50 ms、续期 16 ms、有效期 100 ms）。以下两项现场问题独立跟踪，不追加本轮测试或专项优化。
+2026-12-16，负责人通过 [PR-006 简化实机验收](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md)，[Panel Refactoring 全部六单](../MHWI-BlendShapeResearch/docs/task/PanelRefactoring/Panel.md)已关闭。该阶段保留 P5 实现、自动保存及显隐参数（发现 50 ms、续期 16 ms、有效期 100 ms）。以下两项现场问题独立跟踪，不追加本轮测试或专项优化。
 
 | 优先级 | 状态 | 事项与现有证据 | 何时处理 |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@ P1 优先级最高，P3 最低。状态按以下口径填写：
 | P2 | Closed | **长列表滚到底部卡顿。** [原始现场记录](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#操作体验与已知现象)曾显示 10 FPS。Panel 已按实际显示范围和成员控制状态回读权重，避免遍历焦点与可见行之间的间隔。[排查与回归记录](../MHWI-BlendShapeResearch/data/debug-panel-1217/README.md) | 2026-12-17 负责人自行替换 DLL，实机确认帧率改善、功能无回归。未提供优化后具体帧率。 |
 | P2 | Open | **集会区域菜单预览脸部重叠。** 在「移动至集会区域」预览中，原生脸与自制脸重叠，面板提示角色快照暂不可用、没有有效穿戴。选择存档和进入主存档后显示正常。[场景对照](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-006-acceptance.md#集会区域菜单预览) | 需要支持该预览，或同类问题影响主存档时，再核对角色识别与显隐范围。 |
 | P2 | Open | **TR-09 · 面板呈现队列。** 更换呈现队列后，面板可能继续向旧队列提交。受测设置中尚无触发记录。[技术审查](../MHWI-BlendShapeResearch/docs/review/post-compatibility-technical-review.md) | 在支持的设置下切换显示配置并能复现面板故障时，记录设置并核对队列是否更换。 |
-| P3 | Deferred | **Panel 手动保存机制。** 当前沿用自动合并保存、拖动结束及换装优先保存和失败重试。[PR-003 性能修订](../MHWI-BlendShapeResearch/docs/report/PanelRefactoring/PR-003-implementation.md) | 本轮保留自动保存。出现明确的手动保存需求时再评估。 |
+| P3 | Closed | **Panel 手动保存机制。** [Feat-001](../MHWI-BlendShapeResearch/docs/task/Feat-001.md) 的未保存修改仅在当前面板编辑会话内有效。每次保存成功后更新回滚基准，「放弃修改并关闭」仅撤销后续未保存的修改。 | 2026-12-17 负责人确认 FEAT-EXP-003 回滚修订版实机验收通过，工单已关闭。 |
 | P3 | Deferred | **UX-03 · 面板独立发展。** 当前面板用于公开 API 测试。[面板说明](panel/README.md) | 功能扩展和界面改进待有具体使用需求时单独排期。影响现有测试功能的故障按实际影响跟踪。 |
 
 ## 自动表情开发与跟踪事项

@@ -97,28 +97,37 @@ inline void expressionCombo(auto& view, mapping::Rule rule) {
 
 inline void expressionPage(auto& view) {
     auto& expressions = view.expressions;
-    bool enabled = expressions.enabled;
-    if (ImGui::Checkbox("启用自动表情", &enabled)) view.automatic(enabled);
-    ImGui::SameLine();
-    bool measure = expressions.measure;
-    if (ImGui::Checkbox("性能统计", &measure)) expressions.post([&expressions, measure] { expressions.measure = measure; });
     const auto& d = expressions.session->Last();
-    constexpr const char* poses[]{"无新帧", "不完整", "不支持", "来源丢失", "身份变化", "外观变化",
-                                  "姿态无效", "就绪", "部分有效", "已过期"};
     using Installation = Expressions::Installation;
-    if (expressions.installation == Installation::CreateFailed) {
-        const bool exhausted = expressions.autoRetries == expressions.retrySeconds.size();
-        if (exhausted) ui::Line("自动重试已结束，可稍后手动重试。", ui::Tone::Error);
-        else if (!d.status) ui::Line("自动重试已暂停，等待符合条件的目标。", ui::Tone::Muted);
-        else ImGui::TextColored(ui::Color(ui::Tone::Error), "原生采集 Hook 创建失败，%lld 秒后自动重试（%zu/%zu）",
-                                std::chrono::ceil<std::chrono::seconds>(expressions.retryRemaining).count(),
-                                expressions.autoRetries + 1, expressions.retrySeconds.size());
-        if (d.status && ImGui::Button(exhausted ? "重试安装" : "立即重试"))
-            expressions.post([&expressions] { expressions.installation = Installation::Pending; });
-    } else if (expressions.installation == Installation::Failed)
-        ui::Line("原生采集校验或启用失败，本次游戏中已停止安装。", ui::Tone::Error);
-    else if (expressions.installation == Installation::Installing) ImGui::TextUnformatted("正在安装原生采集…");
-    else ImGui::Text("原生姿态 · %s   更新 #%llu", d.status ? poses[int(*d.status)] : "空闲", d.sequence);
+    view.pageHeader([&] {
+        bool enabled = expressions.enabled;
+        if (ImGui::Checkbox("启用自动表情", &enabled)) view.automatic(enabled);
+        const auto& style = ImGui::GetStyle();
+        if (ImGui::GetContentRegionAvail().x >= ImGui::GetItemRectSize().x + style.ItemSpacing.x +
+            ImGui::GetFrameHeight() + style.ItemInnerSpacing.x + ImGui::CalcTextSize("性能统计").x)
+            ImGui::SameLine();
+        bool measure = expressions.measure;
+        if (ImGui::Checkbox("性能统计", &measure)) expressions.post([&expressions, measure] { expressions.measure = measure; });
+        constexpr const char* poses[]{"无新帧", "不完整", "不支持", "来源丢失", "身份变化", "外观变化",
+                                      "姿态无效", "就绪", "部分有效", "已过期"};
+        if (expressions.installation == Installation::CreateFailed) {
+            const bool exhausted = expressions.autoRetries == expressions.retrySeconds.size();
+            if (exhausted) ui::Line("自动重试已结束，可稍后手动重试。", ui::Tone::Error);
+            else if (!d.status) ui::Line("自动重试已暂停，等待符合条件的目标。", ui::Tone::Muted);
+            else {
+                ImGui::PushTextWrapPos();
+                ImGui::TextColored(ui::Color(ui::Tone::Error), "原生采集 Hook 创建失败，%lld 秒后自动重试（%zu/%zu）",
+                                    std::chrono::ceil<std::chrono::seconds>(expressions.retryRemaining).count(),
+                                    expressions.autoRetries + 1, expressions.retrySeconds.size());
+                ImGui::PopTextWrapPos();
+            }
+            if (d.status && ImGui::Button(exhausted ? "重试安装" : "立即重试"))
+                expressions.post([&expressions] { expressions.installation = Installation::Pending; });
+        } else if (expressions.installation == Installation::Failed)
+            ui::Line("原生采集校验或启用失败，本次游戏中已停止安装。", ui::Tone::Error);
+        else if (expressions.installation == Installation::Installing) ImGui::TextUnformatted("正在安装原生采集…");
+        else ImGui::TextWrapped("原生姿态 · %s   更新 #%llu", d.status ? poses[int(*d.status)] : "空闲", d.sequence);
+    });
     if (expressions.measure && expressions.seconds > 0) {
         const auto mean = [](Expressions::Timing::Clock::duration t, unsigned n) {
             return n ? std::chrono::duration<double, std::micro>(t).count() / n : 0.;

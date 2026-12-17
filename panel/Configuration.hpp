@@ -6,7 +6,7 @@
 namespace panel::config {
 using Tick = uint64_t;
 constexpr Tick never = UINT64_MAX;
-constexpr DWORD idleMs = 250, reconnectMs = 1000, mergeMs = 300;
+constexpr DWORD idleMs = 250, reconnectMs = 1000;
 constexpr size_t maxPending = 12;
 
 struct Attempt {
@@ -44,24 +44,35 @@ struct Slot : Loaded {
     bool present{};
     // Model-space keys only. A selection index never survives a reload.
     std::set<Key> established;
+    // One-shot baselines for keys absent from the saved JSON. Never serialize these.
+    std::map<Key, float> restore;
     std::set<uint32_t> uncertain;
     std::string warning;
     bool changed{};
 
     bool waiting(const Key& key) const {
-        return !ready() || (value.equipment.manual.contains(key) &&
+        return !ready() || restore.contains(key) || (value.equipment.manual.contains(key) &&
             (uncertain.contains(key.first) || !established.contains(key)));
     }
     Tick retryAt{never};
     std::optional<bool> authorized;
 };
 
-struct Pending {
-    Bytes original;
+struct Revision {
     std::string bytes;
-    uint64_t firstVersion{};
     uint64_t version{};
-    Attempt write;
+};
+
+struct Draft : Revision {
+    Bytes original; // Exact disk baseline, including absence.
+    std::map<Key, float> beforeManual;
+    Revision authorized; // Frozen by Save. Later edits only replace the draft.
+    Attempt write{Error::None, 0, never};
+
+    void authorize(Tick due = 0) {
+        authorized = *this;
+        write = {Error::None, 0, due};
+    }
 };
 
 // The worker is the sole writer. Only diagnostics cross into View.
@@ -69,9 +80,34 @@ class Configuration {
     Loaded global;
     std::array<Slot, MHWI_EQUIPMENT_SLOTS> slots{};
     std::optional<MHWI_CharacterSnapshot> selection;
-    std::map<File, Pending> pending;
+    std::map<File, Draft> drafts;
     uint64_t version{};
     bool rescan{};
+
+    void discard(Slot& slot) {
+        const auto it = drafts.find(slot.id.file);
+        if (it == drafts.end()) return;
+        auto& draft = it->second;
+        Document saved;
+        // Only bytes previously validated by load or confirmed by save are used here.
+        const auto error = decode(slot.id.file, draft.original, saved);
+        if (error != Error::None) {
+            slot.warning = message(error);
+            return;
+        }
+        for (const auto& [key, value] : slot.value.equipment.manual) {
+            const auto old = saved.equipment.manual.find(key);
+            if (old != saved.equipment.manual.end() && old->second == value) continue;
+            slot.established.erase(key);
+            if (old == saved.equipment.manual.end()) {
+                const auto before = draft.beforeManual.find(key);
+                if (before != draft.beforeManual.end()) slot.restore.emplace(*before);
+            }
+        }
+        slot.value = std::move(saved);
+        slot.changed = true;
+        drafts.erase(it); // Also cancel retries of a failed save.
+    }
 
     template<class Release>
     void select(const MHWI_CharacterSnapshot& current, Release& release) {
@@ -84,11 +120,11 @@ class Configuration {
             const bool present = wear && info.generation && length && length < sizeof(info.model_path);
             const bool replaced = slot.id.target != current.target_id ||
                 (present && (slot.id.wear != wear || slot.id.file.model != info.model_path));
-            if (slot.present && (replaced || !present)) {
-                release(slot.id);
-                prioritize(slot.id.file);
-            }
-            if (replaced && slot.id.wear) slot = {};
+            if (slot.present && (replaced || !present)) release(slot.id);
+            if (replaced && slot.id.wear) {
+                drafts.erase(slot.id.file);
+                slot = {};
+            } else if (slot.present && !present) discard(slot);
             if (present && (!slot.present || slot.id.generation != info.generation)) {
                 slot.id = {{part, info.model_path}, current.target_id, wear, info.generation};
                 slot.changed = true;
@@ -100,29 +136,29 @@ class Configuration {
     template<class Execute>
     Error commit(const File& file, Loaded& loaded, Document next, Tick due, Execute execute) {
         if (!loaded.ready()) return Error::Unavailable;
-        Pending candidate;
-        const auto error = encode(file, next, candidate.bytes);
+        std::string candidate;
+        const auto error = encode(file, next, candidate);
         if (error != Error::None) return error;
-        if (pending.size() == maxPending && !pending.contains(file)) return Error::Capacity;
-        candidate.original = loaded.value.original;
-        candidate.write.due = due;
-        auto [it, inserted] = pending.try_emplace(file);
-        // Reserve the complete serialized replacement and its map node before execution.
+        if (file != preferences && dirtyCount() == maxPending && !drafts.contains(file)) return Error::Capacity;
+        auto [it, inserted] = drafts.try_emplace(file);
+        auto& draft = it->second;
+        if (inserted) draft.original = loaded.value.original;
         const auto result = execute();
         if (result != Error::None) {
-            if (inserted) pending.erase(it);
+            if (inserted) drafts.erase(it);
             return result;
         }
-        candidate.version = ++version;
-        candidate.firstVersion = inserted ? candidate.version : it->second.firstVersion;
-        it->second = std::move(candidate);
+        draft.bytes = std::move(candidate);
+        draft.version = ++version;
+        if (file == preferences) draft.authorize(due);
         next.original = std::move(loaded.value.original);
         loaded.value = std::move(next);
         return Error::None;
     }
 
 public:
-    const auto& unsaved() const { return pending; }
+    const auto& unsaved() const { return drafts; }
+    size_t dirtyCount() const { return drafts.size() - drafts.count(preferences); }
     const auto& snapshot() const { return selection; }
     bool automatic() const { return global.ready() && global.value.automatic; }
     Error preferenceError() const { return global.read.error; }
@@ -131,7 +167,8 @@ public:
     }
 
     template<class Execute>
-    Error edit(const Identity& id, Equipment next, Tick now, bool final, Execute execute) {
+    Error edit(const Identity& id, Equipment next, Execute execute,
+               const std::map<Key, float>& beforeManual = {}) {
         const auto* active = current(id.file.part);
         if (!active || active->id != id) return Error::Stale;
         auto& slot = slots[id.file.part];
@@ -145,8 +182,10 @@ public:
         for (const auto& [key, value] : next.manual)
             if (!slot.value.equipment.manual.contains(key)) established.insert(key);
         const bool refresh = slot.value.equipment.bindings != next.bindings;
-        const auto result = commit(id.file, slot, {std::move(next)}, final ? now : now + mergeMs, execute);
+        const auto result = commit(id.file, slot, {std::move(next)}, never, execute);
         if (result == Error::None) {
+            if (!beforeManual.empty())
+                drafts.at(id.file).beforeManual.insert(beforeManual.begin(), beforeManual.end());
             slot.established = std::move(established);
             slot.changed = slot.changed || refresh;
         }
@@ -158,44 +197,49 @@ public:
         return commit(preferences, global, {{}, enabled}, now, execute);
     }
 
-    void prioritize(const File& file) {
-        const auto it = pending.find(file);
-        if (it != pending.end() && it->second.write.error == Error::None) it->second.write.due = 0;
-    }
-    void retry(const File& file) {
-        const auto it = pending.find(file);
-        if (it != pending.end()) it->second.write = {};
+    void discardAll() {
+        for (auto& slot : slots)
+            if (slot.id.wear) discard(slot);
     }
 
-    void acknowledge(const File& file, const Pending& sent, Error error, Tick now) {
-        const auto it = pending.find(file);
-        if (it == pending.end()) return;
-        auto& latest = it->second;
-        // The same disk bytes can recur after intervening saves. Only accept
-        // receipts from the still-unconfirmed edits for this path.
-        if (sent.version < latest.firstVersion || sent.version > latest.version) return;
-        if (error == Error::None) {
-            if (latest.original != sent.original) return;
-            auto& loaded = file == preferences ? global : static_cast<Loaded&>(slots[file.part]);
-            if (file == preferences || slots[file.part].id.file == file) loaded.value.original = sent.bytes;
-            if (latest.version == sent.version) pending.erase(it);
-            else {
-                latest.original = sent.bytes;
-                latest.firstVersion = sent.version + 1;
-            }
-        } else if (latest.version == sent.version) latest.write.finish(error, now);
+    void saveAll() {
+        for (auto& [file, draft] : drafts)
+            if (file != preferences) draft.authorize();
+    }
+    void retryPreference() {
+        if (auto it = drafts.find(preferences); it != drafts.end()) it->second.write = {};
+    }
+
+    void acknowledge(const File& file, uint64_t sent, Error error, Tick now) {
+        const auto it = drafts.find(file);
+        if (it == drafts.end() || !sent || it->second.authorized.version != sent) return;
+        auto& draft = it->second;
+        if (error != Error::None) {
+            draft.write.finish(error, now);
+            return;
+        }
+        const auto& bytes = draft.authorized.bytes;
+        if (file == preferences) global.value.original = bytes;
+        else if (slots[file.part].id.file == file) slots[file.part].value.original = bytes;
+        if (draft.version == sent) drafts.erase(it);
+        else {
+            draft.original = std::move(draft.authorized.bytes);
+            draft.authorized = {};
+            draft.write = {Error::None, 0, never};
+        }
     }
 
     template<class Storage>
-    void flush(Storage& files, Tick now) {
-        auto save = [&](const File& file, const Pending& item) {
-            if (item.write.due > now) return;
-            const auto sent = item;
-            const auto error = files.save(file, sent.original, sent.bytes);
+    void flush(Storage& files, Tick now, bool discarding = false) {
+        auto save = [&](const File& file, const Draft& draft) {
+            if (discarding && file != preferences && draft.write.error != Error::None) return;
+            if (!draft.authorized.version || draft.write.due == never || draft.write.due > now) return;
+            const auto sent = draft.authorized.version;
+            const auto error = files.save(file, draft.original, draft.authorized.bytes);
             acknowledge(file, sent, error, now);
         };
-        if (auto it = pending.find(preferences); it != pending.end()) save(preferences, it->second);
-        for (auto it = pending.begin(); it != pending.end();) {
+        if (auto it = drafts.find(preferences); it != drafts.end()) save(preferences, it->second);
+        for (auto it = drafts.begin(); it != drafts.end();) {
             const auto& [file, item] = *it++;
             if (file != preferences) save(file, item);
         }
@@ -220,22 +264,14 @@ public:
         if (!refresh()) return;
         struct Read { Identity id; Document value; Error error; };
         std::vector<Read> reads;
-        bool decoded = false;
         for (auto& slot : slots) {
             if (!slot.present || slot.read.due > now) continue;
             const auto& file = slot.id.file;
-            const auto it = pending.find(file);
-            if (it != pending.end()) {
-                decoded = true;
-                slot.read.finish(decode(file, it->second.bytes, slot.value), now);
-                slot.value.original = it->second.original;
-                continue;
-            }
             auto& read = reads.emplace_back();
             read.id = slot.id;
             read.error = files.load(file, read.value);
         }
-        if ((reads.empty() && !decoded) || !refresh()) return;
+        if (reads.empty() || !refresh()) return;
         for (auto& read : reads) {
             auto& slot = slots[read.id.file.part];
             if (!slot.present || slot.id != read.id) continue;
@@ -279,7 +315,14 @@ public:
             slot.retryAt = never;
             slot.warning.clear();
             slot.uncertain.clear();
-            auto keys = consumer.resolve(slot.id, data);
+            // Resolve transient restores with the same name/mesh and wear checks as saved keys.
+            std::optional<Equipment> combined;
+            if (!slot.restore.empty()) {
+                combined = data;
+                combined->manual.insert(slot.restore.begin(), slot.restore.end());
+            }
+            const auto& effective = combined ? *combined : data;
+            auto keys = consumer.resolve(slot.id, effective);
             auto stale = [&] {
                 slot.changed = true;
                 invalidate();
@@ -294,10 +337,12 @@ public:
             });
             std::map<uint32_t, std::map<Key, float>> groups;
             bool missing{}, locked{}, rejected{};
-            for (const auto& [key, value] : data.manual) {
+            for (const auto& [key, value] : effective.manual) {
                 if (slot.uncertain.contains(key.first)) continue;
-                if (!keys.available.contains(key)) missing = true;
-                else if (!slot.established.contains(key)) {
+                if (!keys.available.contains(key)) {
+                    slot.restore.erase(key);
+                    missing = true;
+                } else if (!slot.established.contains(key)) {
                     if (keys.controlled.contains(key)) locked = true;
                     else groups[key.first].emplace(key, value);
                 }
@@ -306,7 +351,8 @@ public:
                 const auto result = consumer.baseline(slot.id, mesh, group);
                 if (result == Error::Stale) { stale(); return; }
                 if (result != Error::None) rejected = true;
-                else for (const auto& item : group) slot.established.insert(item.first);
+                else for (const auto& item : group)
+                    if (!slot.restore.erase(item.first)) slot.established.insert(item.first);
             }
             if (rejected || locked || !slot.uncertain.empty()) slot.retryAt = now + idleMs;
             if (rejected) slot.warning += "手动基线写入被拒，等待重试。";
@@ -315,7 +361,8 @@ public:
             if (missing) slot.warning += "部分手动目标缺失或不唯一，已保留配置。";
             std::map<Key, Rule> eligible;
             if (allowed) for (const auto& [key, rule] : data.bindings)
-                if (keys.available.contains(key) && (!data.manual.contains(key) || slot.established.contains(key)))
+                if (keys.available.contains(key) && !slot.restore.contains(key) &&
+                    (!data.manual.contains(key) || slot.established.contains(key)))
                     eligible.emplace(key, rule);
             consumer.authorize(slot.id, eligible);
         }
@@ -328,7 +375,7 @@ public:
         for (const auto& slot : slots)
             if (slot.present && slot.read.error != Error::None)
                 return slot.id.file.model + "  " + message(slot.read.error);
-        for (const auto& [file, item] : pending)
+        for (const auto& [file, item] : drafts)
             if (item.write.error != Error::None)
                 return (file == preferences ? "全局偏好" : file.model) + " 未保存。" + message(item.write.error);
         for (const auto& slot : slots)
@@ -342,7 +389,7 @@ public:
         next = std::min(next, global.read.due);
         if (selection) for (const auto& slot : slots)
             if (slot.present) next = std::min({next, slot.read.due, slot.retryAt});
-        for (const auto& item : pending) next = std::min(next, item.second.write.due);
+        for (const auto& item : drafts) next = std::min(next, item.second.write.due);
         return next > now ? static_cast<DWORD>(next - now) : 0;
     }
 };

@@ -96,12 +96,17 @@ struct Renderer {
         const auto index=swap->GetCurrentBackBufferIndex();if(index>=count)throw std::runtime_error("Invalid backbuffer index");
         ImGui::SetCurrentContext(input.context);ImGui_ImplDX12_NewFrame();ImGui_ImplWin32_NewFrame();input.PollMouse();ImGui::NewFrame();input.FrameInput();
         bool opened=true;
+        const bool closePressed=input.closePressed.exchange(false);
+        const bool escapePressed=input.escapePressed.exchange(false);
         if(layout.begin(opened)){
+            ImGui::BeginDisabled(view.close != View::Close::Idle || view.discardQueued);
             if (ImGui::BeginChild("panel-content")) view.draw();
             ImGui::EndChild();
+            ImGui::EndDisabled();
             preview.controls();
-        }ImGui::End();
-        if(!opened) input.RequestClose();
+        }
+        if(view.closeDialog(!opened || closePressed, escapePressed)) input.RequestClose();
+        ImGui::End();
         ImGui::Render();
         input.CursorRequest(ImGui::GetMouseCursor());
         Require(frame.allocator->Reset());Require(list->Reset(frame.allocator.Get(),nullptr));
@@ -292,7 +297,7 @@ void RunExpressions(const std::filesystem::path& game) {
                 continue;
             }
         }
-        configuration.flush(files, GetTickCount64());
+        configuration.flush(files, GetTickCount64(), view.discardQueued);
         auto& preview = state->previewCamera;
         preview.maintain(state->input.Focused() && preview.wanted() && state->faceHair.supported());
         const auto before = preview.installed ? camera::scene(preview.game) : camera::Scene{};
@@ -337,7 +342,7 @@ DWORD WINAPI Worker(void* value){
     state->input.onVisibility=[](bool shown) {
         auto& view = state->renderer.view;
         state->previewCamera.visibility(shown);
-        if (!shown) view.hidePreview();
+        if (!shown) view.hidden();
         if (view.expressions.wake) SetEvent(view.expressions.wake);
     };
     try {

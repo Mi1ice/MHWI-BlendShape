@@ -254,6 +254,7 @@ void failures(const cfg::fs::path& root, panel::EquipmentApi api, Sample& sample
         view.hideFaceHair(id, false);
         do { update(); } while (!view.expressions.commands.empty());
         assert(view.expressions.session->HasControl());
+        config.saveAll();
         config.flush(files, GetTickCount64());
         view.discover(files, hooks);
         update();
@@ -319,6 +320,9 @@ void check(const cfg::fs::path& root, panel::EquipmentApi api, Sample sample) {
     std::string bytes;
     assert(cfg::encode(gear, {original}, bytes) == Error::None && config.unsaved().at(gear).bytes == bytes);
     tick();
+    assert(readConfig(files, gear).original != bytes && view.unsaved == 1);
+    config.saveAll();
+    tick();
     assert(readConfig(files, gear).original == bytes && view.visibilityRows[gear.part].saved);
     view.hideFaceHair(config.current(body.part)->id, false);
     {
@@ -330,8 +334,19 @@ void check(const cfg::fs::path& root, panel::EquipmentApi api, Sample sample) {
     view.hideFaceHair(id(), true);
     tick();
     assert(grant().wear[gear.part] && !grant().wear[body.part] && view.visibilityRows[gear.part].pending);
+    assert(view.unsaved == 2);
+    view.discard();
+    tick();
+    assert(!view.unsaved && !grant().wear[gear.part] && grant().wear[body.part]);
+    assert(readConfig(files, gear).original == bytes && readConfig(files, body).equipment.hideFaceHair);
+    std::puts("PASS Feat-001 discard restores both saved face/hair grants without writing");
+    view.hideFaceHair(config.current(body.part)->id, false);
+    view.hideFaceHair(id(), true);
+    do { tick(); } while (!view.expressions.commands.empty());
     auto stale = id();
     ++stale.generation;
+    assert(view.unsaved == 2);
+    config.saveAll();
     view.hideFaceHair(stale, false);
     tick();
     assert(view.visibilityError == Error::Stale && grant().wear[gear.part] && !view.unsaved);
@@ -352,6 +367,7 @@ void check(const cfg::fs::path& root, panel::EquipmentApi api, Sample sample) {
     assert(view.visibilityRows[gear.part].saved && view.visibilityRows[gear.part].hide);
     view.hideFaceHair(id(), false);
     tick();
+    config.saveAll();
     tick();
     assert(!readConfig(files, gear).equipment.hideFaceHair && !filter.published.target);
     std::puts("PASS PR005 T01/T02/T03 third tab edit, V1 bytes, saved/pending, OR, stale, no wear, failure, late legacy");

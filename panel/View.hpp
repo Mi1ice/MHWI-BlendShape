@@ -47,6 +47,12 @@ struct View {
     cfg::Error visibilityError{};
     size_t unsaved{};
     std::optional<cfg::File> failedSave;
+    bool draining{};
+    enum class Save { Idle, Queued, Writing };
+    Save save = Save::Idle;
+    std::atomic_bool discardQueued{};
+    enum class Close { Idle, Requested, Confirm, Saving, Discarding, Sent };
+    Close close = Close::Idle;
     std::vector<uint32_t> counts;
     using Clock = Expressions::Clock;
     struct MemberWeight {
@@ -204,7 +210,7 @@ struct View {
         uint64_t gesture;
 
         void operator()(Expressions::Lock& lock) const {
-            view->submit(lock, id, ordinal, index, row, weight, final);
+            view->submit(lock, id, ordinal, index, row, weight);
         }
     };
 
@@ -228,7 +234,7 @@ struct View {
     }
 
     void submit(Expressions::Lock& lock, const cfg::Identity& id, uint32_t ordinal, uint32_t index,
-                const panel::Preview::Key& row, float weight, bool final) {
+                const panel::Preview::Key& row, float weight) {
         auto valid = [&] {
             return selected(id, ordinal) && index < preview.keys.size() && preview.keys[index] == row;
         };
@@ -240,13 +246,24 @@ struct View {
         }
         lock.unlock();
         auto next = configuration.current(id.file.part)->value.equipment;
+        std::map<cfg::Key, float> before;
         for (const auto& member : row.members) next.manual[{member.mesh, row.name}] = weight;
-        const auto result = configuration.edit(id, std::move(next), GetTickCount64(), final, [&] {
+        const auto result = configuration.edit(id, std::move(next), [&] {
             std::scoped_lock guard(*lock.mutex());
             if (!valid() || !current(id)) return cfg::Error::Stale;
             if (controlled(index) || waiting(row)) return cfg::Error::Unavailable;
+            // A merged row may have different original requests for each mesh.
+            const auto& manual = configuration.current(id.file.part)->value.equipment.manual;
+            for (const auto& member : row.members) {
+                cfg::Key key{member.mesh, row.name};
+                if (manual.contains(key)) continue;
+                float original{};
+                if (!preview.api.weight(id.generation, member.mesh, member.key, &original))
+                    return cfg::Error::Unavailable;
+                before.emplace(std::move(key), original);
+            }
             return groupResult(preview.set(index, weight));
-        });
+        }, before);
         lock.lock();
         if (result == cfg::Error::None) {
             notice = "";
@@ -256,8 +273,26 @@ struct View {
                      ui::Tone::Warning, id.generation);
     }
 
-    void finishEdit() {
-        expressions.post([this, file = identity().file] { configuration.prioritize(file); });
+    void saveAll() {
+        save = Save::Queued;
+        expressions.post([this](Expressions::Lock& lock) {
+            lock.unlock();
+            configuration.saveAll();
+            lock.lock();
+            save = Save::Writing; // The worker flushes before the next update.
+        });
+    }
+
+    void discard() {
+        discardQueued = true;
+        if (expressions.wake) SetEvent(expressions.wake);
+    }
+
+    void hidden() {
+        // Losing focus can hide the panel without going through the close dialog.
+        if (connected && close != Close::Sent) discard();
+        close = Close::Idle;
+        hidePreview();
     }
 
     void automatic(bool on) {
@@ -289,7 +324,7 @@ struct View {
             lock.unlock();
             auto next = slot->value.equipment;
             next.hideFaceHair = hide;
-            const auto result = configuration.edit(id, std::move(next), GetTickCount64(), true, [&] {
+            const auto result = configuration.edit(id, std::move(next), [&] {
                 std::scoped_lock guard(*lock.mutex());
                 return current(id) ? cfg::Error::None : cfg::Error::Stale;
             });
@@ -333,7 +368,7 @@ struct View {
             auto next = slot->value.equipment;
             if (select) next.bindings.emplace(key, rule);
             else next.bindings.erase(key);
-            const auto result = configuration.edit(id, std::move(next), GetTickCount64(), true, [&] {
+            const auto result = configuration.edit(id, std::move(next), [&] {
                 std::scoped_lock guard(*lock.mutex());
                 if (!current(id)) return cfg::Error::Stale;
                 if (select) {
@@ -408,8 +443,21 @@ struct View {
             if (!configuration.snapshot()) filter.publish({});
         };
         sync();
+        if (save == Save::Writing) save = Save::Idle;
+        draining = available;
         if (available) expressions.drain(lock, sync);
         else expressions.commands.clear();
+        // A focus loss may follow an explicit Save in the same command batch.
+        // Let that version finish once, then undo only the remaining draft.
+        if (discardQueued && expressions.commands.empty() && save == Save::Idle) {
+            lock.unlock();
+            configuration.discardAll();
+            lock.lock();
+            recheck = true;
+            sync();
+            discardQueued = false;
+        }
+        draining = false;
         expressions.catalogue(api, configuration);
         const bool active = expressions.update(capture, sample, GetTickCount64());
         if (available && refresh) refreshPreview();
@@ -429,7 +477,7 @@ struct View {
             row.saved = row.ready && !row.pending && slot->value.original.has_value();
             row.error = row.pending ? it->second.write.error : slot->read.error;
         }
-        unsaved = configuration.unsaved().size();
+        unsaved = configuration.dirtyCount();
         failedSave.reset();
         for (const auto& [file, item] : configuration.unsaved()) {
             if (item.write.error == cfg::Error::None) continue;
@@ -574,14 +622,12 @@ struct View {
                 bool changed = ImGui::SliderFloat("##slider", &value, 0, 1, mixed ? "多值" : "", ImGuiSliderFlags_AlwaysClamp |
                     ImGuiSliderFlags_NoRoundToFormat | ImGuiSliderFlags_NoInput);
                 if (!changed && mixed && ImGui::IsItemClicked() && ImGui::IsItemActive()) {
-                    ImGui::MarkItemEdited(slider); // The other members changed. Preserve the release notification.
                     changed = true;
                 }
                 if (ImGui::IsItemActivated()) ++sliderGesture;
                 if (ImGui::IsItemActive()) { sliderInput = value; editing = i; }
                 const bool dragging = ImGui::IsItemActive() && ImGui::GetCurrentContext()->ActiveIdSource == ImGuiInputSource_Mouse;
                 if (changed) edit(i, value, false, dragging ? sliderGesture : 0);
-                if (ImGui::IsItemDeactivatedAfterEdit()) finishEdit();
                 value = weights[i]->value;
                 if (beside) ImGui::SameLine(0, ImGui::GetStyle().ItemInnerSpacing.x);
                 ImGui::SetNextItemWidth(beside ? field : width);
@@ -603,6 +649,78 @@ struct View {
         visible.swap(nextVisible);
     }
 
+    bool closeDialog(bool requested, bool escape) {
+        constexpr auto title = "关闭面板";
+        if (close == Close::Idle && (requested || escape)) close = Close::Requested;
+        if (close == Close::Requested) {
+            // A popped command may still be validating outside the GUI mutex.
+            if (draining || !expressions.commands.empty() || save != Save::Idle) return false;
+            if (!unsaved) {
+                close = Close::Sent;
+                return true;
+            }
+            close = Close::Confirm;
+            escape = false;
+        }
+        const bool prompt = close == Close::Confirm || close == Close::Saving || close == Close::Discarding;
+        if (prompt && !ImGui::IsPopupOpen(title)) ImGui::OpenPopup(title);
+        if (!ImGui::BeginPopupModal(title, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return false;
+
+        const bool busy = save != Save::Idle || discardQueued;
+        if ((close == Close::Saving || close == Close::Discarding) && !busy && unsaved) close = Close::Confirm;
+        // A background retry after an error may finish after the close attempt failed.
+        bool cancel = escape || !prompt || (!unsaved && close == Close::Confirm);
+        bool hide = !unsaved;
+        if (!cancel && !hide) {
+            ImGui::Text("有 %zu 件装备的配置尚未保存。", unsaved);
+            if (busy) ImGui::TextDisabled("%s", discardQueued ? "正在恢复…" : "正在保存…");
+            else if (failedSave && *failedSave != cfg::preferences) {
+                ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24);
+                ImGui::TextUnformatted(configurationError.c_str());
+                ImGui::PopTextWrapPos();
+            }
+            ImGui::BeginDisabled(busy);
+            if (ImGui::Button("保存并关闭")) {
+                saveAll();
+                close = Close::Saving;
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("放弃修改并关闭")) {
+                discard();
+                close = Close::Discarding;
+            }
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            cancel = ImGui::Button("取消");
+        }
+        if (cancel || hide) {
+            close = cancel ? Close::Idle : Close::Sent;
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+        return hide && !cancel;
+    }
+
+    void pageHeader(auto content) {
+        const auto& style = ImGui::GetStyle();
+        const float width = (std::max)(ImGui::CalcTextSize("保存配置").x + 2 * style.FramePadding.x,
+                                       ImGui::CalcTextSize("未保存（12）").x);
+        ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(style.ItemSpacing.x * .5f, 0));
+        if (ImGui::BeginTable("page-header", 2, ImGuiTableFlags_SizingStretchProp)) {
+            ImGui::TableSetupColumn("content", ImGuiTableColumnFlags_WidthStretch, 1.f);
+            ImGui::TableSetupColumn("save", ImGuiTableColumnFlags_WidthFixed, width);
+            ImGui::TableNextColumn();
+            content();
+            ImGui::TableNextColumn();
+            ImGui::BeginDisabled(!unsaved || save != Save::Idle);
+            if (ImGui::Button("保存配置", {width, 0})) saveAll();
+            ImGui::EndDisabled();
+            ImGui::Text("未保存（%zu）", unsaved);
+            ImGui::EndTable();
+        }
+        ImGui::PopStyleVar();
+    }
+
     void draw() {
         if (!connected) {
             ui::Line(incompatible ? "缺少必要接口，请更新 MHWI-BlendShape Runtime。" :
@@ -610,14 +728,8 @@ struct View {
             return;
         }
         if (!configurationError.empty()) ui::Line(configurationError.c_str(), ui::Tone::Warning);
-        if (unsaved) {
-            ImGui::Text("待保存配置 %zu", unsaved);
-            if (failedSave) {
-                ImGui::SameLine();
-                if (ImGui::Button("重试保存"))
-                    expressions.post([this, file = *failedSave] { configuration.retry(file); });
-            }
-        }
+        if (failedSave == cfg::preferences && ImGui::Button("重试保存全局偏好"))
+            expressions.post([this] { configuration.retryPreference(); });
         if (!ImGui::BeginTabBar("panel-tabs")) { hidePreview(); return; }
         if (ImGui::BeginTabItem("装备形态键")) {
             equipment();
@@ -643,18 +755,20 @@ struct View {
             any |= row.id.wear != 0;
             requested |= row.hide;
         }
-        ImGui::Text("合并请求：%s    当前授权：%s", requested ? "隐藏" : "无",
-                    !filter.disabled && authorizationRevision == filter.revision &&
-                    visibility::Clock::now() < authorizedUntil ? "有效" : "无");
-        switch (installation) {
-        case Status::Pending: ui::Line("首次请求时安装显隐。", ui::Tone::Muted); break;
-        case Status::Ready: ui::Line("显隐已安装。授权不代表实际画面。"); break;
-        case Status::Legacy: ui::Line("检测到旧版 FaceHairToggle.dll，请退出游戏并移至加载目录外。", ui::Tone::Warning); break;
-        case Status::Unsupported: ui::Line("当前游戏版本不支持显隐。", ui::Tone::Warning); break;
-        case Status::Conflict: ui::Line("绘制入口冲突，内置显隐已停用。", ui::Tone::Warning); break;
-        case Status::Failed: ui::Line("安装失败，内置显隐已停用。", ui::Tone::Warning); break;
-        case Status::Unsafe: ui::Line("入口或保护未能安全恢复，已驻留透传。请重启游戏。", ui::Tone::Warning); break;
-        }
+        pageHeader([&] {
+            ImGui::TextWrapped("合并请求：%s    当前授权：%s", requested ? "隐藏" : "无",
+                        !filter.disabled && authorizationRevision == filter.revision &&
+                        visibility::Clock::now() < authorizedUntil ? "有效" : "无");
+            switch (installation) {
+            case Status::Pending: ui::Line("首次请求时安装显隐。", ui::Tone::Muted); break;
+            case Status::Ready: ui::Line("显隐已安装。授权不代表实际画面。"); break;
+            case Status::Legacy: ui::Line("检测到旧版 FaceHairToggle.dll，请退出游戏并移至加载目录外。", ui::Tone::Warning); break;
+            case Status::Unsupported: ui::Line("当前游戏版本不支持显隐。", ui::Tone::Warning); break;
+            case Status::Conflict: ui::Line("绘制入口冲突，内置显隐已停用。", ui::Tone::Warning); break;
+            case Status::Failed: ui::Line("安装失败，内置显隐已停用。", ui::Tone::Warning); break;
+            case Status::Unsafe: ui::Line("入口或保护未能安全恢复，已驻留透传。请重启游戏。", ui::Tone::Warning); break;
+            }
+        });
         if (visibilityError != cfg::Error::None) ui::Line(cfg::message(visibilityError), ui::Tone::Warning);
         if (!any) ui::Line("没有有效穿戴。", ui::Tone::Muted);
         for (const auto& row : visibilityRows) {
@@ -675,25 +789,28 @@ struct View {
     }
 
     void equipment() {
+        const float comboWidth = ImGui::CalcItemWidth();
+        pageHeader([&] {
+            const float available = ImGui::GetContentRegionAvail().x - ImGui::CalcTextSize("装备部位").x -
+                                    ImGui::GetStyle().ItemInnerSpacing.x;
+            ImGui::SetNextItemWidth(std::clamp(available, 1.f, comboWidth));
+            if (ImGui::BeginCombo("装备部位", equipmentParts[part])) {
+                for (uint32_t i = 0; i < std::size(equipmentParts); ++i) {
+                    if (ImGui::Selectable(equipmentParts[i], i == part) && part != i) {
+                        part = i;
+                        mesh = panel::allMeshes;
+                        search[0] = '\0';
+                        info = {};
+                        notice = "";
+                    }
+                }
+                ImGui::EndCombo();
+            }
+            ui::Line(info.model_path[0] ? info.model_path : "此部位没有可枚举的装备。", ui::Tone::Muted);
+        });
         // Stale writes refer to the previous selection, even if the new gear has no keys.
         if (*notice && !noticeHandle) ImGui::TextWrapped("%s", notice);
-        if (ImGui::BeginCombo("装备部位", equipmentParts[part])) {
-            for (uint32_t i = 0; i < std::size(equipmentParts); ++i) {
-                if (ImGui::Selectable(equipmentParts[i], i == part) && part != i) {
-                    part = i;
-                    mesh = panel::allMeshes;
-                    search[0] = '\0';
-                    info = {};
-                    notice = "";
-                }
-            }
-            ImGui::EndCombo();
-        }
-        if (!info.model_path[0]) {
-            ui::Line("此部位没有可枚举的装备。", ui::Tone::Muted);
-            return;
-        }
-        ui::Line(info.model_path, ui::Tone::Muted);
+        if (!info.model_path[0]) return;
         if (!info.mesh_count) { ui::Line("没有 LOD 0 子网格。"); return; }
         if (mesh >= info.mesh_count) mesh = panel::allMeshes;
         const bool all = mesh == panel::allMeshes;

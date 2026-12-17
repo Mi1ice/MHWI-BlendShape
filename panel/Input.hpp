@@ -27,6 +27,7 @@ struct Input {
     std::atomic_bool visible=false,available=false,queueReady=false,releaseKeys=false,releaseMouse=false,textInput=false;
     std::atomic_uint64_t toggles=0,blockedMessages=0,blockedPolls=0,hotkeyMessages=0;
     std::atomic_uint lastHotkeyModifiers=0;
+    std::atomic_bool closePressed=false,escapePressed=false;
     std::atomic_bool hotkeyRegistered=false;std::atomic_uint hotkeyError=0;
     static constexpr int hotkeyId=0x4d48;
     UINT message=RegisterWindowMessageW(L"MHWI EquipmentMorph ImGui visibility v1");
@@ -146,7 +147,9 @@ struct Input {
     void Visibility(bool shown){
         OwnCalls own;
         shown=shown&&available.load()&&queueReady.load()&&GetForegroundWindow()==window;
-        {std::scoped_lock lock(gui);if(shown==visible.load())return;visible=shown;
+        {std::scoped_lock lock(gui);if(shown==visible.load())return;
+            if(!shown){releaseKeys=true;releaseMouse=true;}
+            closePressed=false;escapePressed=false;visible=shown;
             if(onVisibility)onVisibility(shown);
             if(context){ImGui::SetCurrentContext(context);ImGui::GetIO().ClearInputKeys();ImGui::GetIO().ClearEventsQueue();}}
         if(shown){
@@ -157,7 +160,6 @@ struct Input {
             NativeCursor();
             WakePlatform();
         }else{
-            releaseKeys=true;releaseMouse=true;
             dragHandoff.Cancel();BoundDrag(false);nativeMouse=0;mouseSyncQueued=false;textInput=false;RestoreIme();
             if(GetCapture()==window)ReleaseCapture();
             while(cursorAdjustments>0){hooks[CursorCount].original<decltype(&ShowCursor)>()(FALSE);cursorAdjustments--;}
@@ -181,7 +183,7 @@ struct Input {
         }else if(hotkeyRegistered.exchange(false))UnregisterHotKey(window,hotkeyId);
     }
     void RequestClose(){if(window)PostMessageW(window,message,0,0);}
-    void Toggle(){Visibility(!visible.load());}
+    void Toggle(){if(visible.load())closePressed=true;else Visibility(true);}
     static LRESULT CALLBACK Procedure(HWND w,UINT m,WPARAM a,LPARAM b){
         auto& self=*instance;
         InputTrace::Scope trace(self.trace,m);
@@ -200,6 +202,10 @@ struct Input {
         }
         if(!self.hotkeyRegistered&&(m==WM_KEYDOWN||m==WM_SYSKEYDOWN)&&ToggleKey(static_cast<UINT>(a),(b&(1ll<<30))!=0,self.textInput.load(),self.Modifiers())){
             self.hotkeyMessages++;self.lastHotkeyModifiers=0;self.Toggle();return 0;
+        }
+        if(self.Capturing()&&a==VK_ESCAPE&&(m==WM_KEYDOWN||m==WM_SYSKEYDOWN||m==WM_KEYUP||m==WM_SYSKEYUP)){
+            if((m==WM_KEYDOWN||m==WM_SYSKEYDOWN)&&!(b&(1ll<<30)))self.escapePressed=true;
+            return 0; // Do not let ImGui revert a slider or the game open its menu.
         }
         if(m==WM_KILLFOCUS||m==WM_CANCELMODE||(m==WM_SIZE&&a==SIZE_MINIMIZED)){
             trace.Phase(InputPhase::Visibility);
@@ -281,9 +287,10 @@ struct Input {
     static HRESULT STDMETHODCALLTYPE MouseReadData(IDirectInputDevice8W* d,DWORD n,LPDIDEVICEOBJECTDATA p,LPDWORD c,DWORD f){return ReadData(*instance,MouseData,d,n,p,c,f);}
     static UINT WINAPI Raw(HRAWINPUT input,UINT command,LPVOID data,PUINT bytes,UINT header){auto& s=*instance;
         const auto result=s.hooks[RawData].original<decltype(&GetRawInputData)>()(input,command,data,bytes,header);
-        if(result!=UINT(-1)&&data&&command==RID_INPUT&&s.Capturing()){
+        if(result!=UINT(-1)&&data&&command==RID_INPUT&&(s.Capturing()||s.releaseKeys.load())){
             const auto raw=static_cast<RAWINPUT*>(data);
-            if(raw->header.dwType==RIM_TYPEKEYBOARD||raw->header.dwType==RIM_TYPEMOUSE){std::memset(data,0,result);*bytes=0;s.blockedPolls++;return 0;}
+            if((raw->header.dwType==RIM_TYPEKEYBOARD&&(s.Capturing()||s.BlockPoll(false)))||
+               (raw->header.dwType==RIM_TYPEMOUSE&&s.Capturing())){std::memset(data,0,result);*bytes=0;s.blockedPolls++;return 0;}
         }return result;
     }
     bool Install(){
