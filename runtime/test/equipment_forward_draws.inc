@@ -108,12 +108,54 @@ void forward_draws(const fs::path& shaders, const fs::path& assets, const fs::pa
     native(good,Binding::predicated);
     std::cout<<"PASS invalid or unknown roots on either side, wrong position layout, foreign owner and existing predicate native\n";
     {
+        assert(observer_output==INVALID_HANDLE_VALUE);
         const auto& standard=shader_fixture::standard_forward;
         const auto tag=shader_pso(shaders,standard,offsets,true,InputCase::captured,RootCase::direct);
+        assert(!metadata<PipelineLog>(tag.pipeline.Get(),pipeline_log_tag));
         Commands cmd;
         auto result=issue(cmd,targets[0],tag,.5f,true);
         cmd.execute();
         result.check(reference(0,.5f));
+        const char* path="forward-observer.log";
+        observer_output=CreateFileA(path,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,0,nullptr);
+        assert(observer_output!=INVALID_HANDLE_VALUE);
+        const auto bad=shader_pso(shaders,standard,offsets,true,InputCase::captured,RootCase::unobserved);
+        const TaggedPass missing_root{bad.root,tag.pipeline,21};
+        assert(frame%120!=0);
+        native(missing_root);
+        while (frame%120) next_frame();
+        native(missing_root);
+        native({tag.root,bad.pipeline,21});
+        native({tag.root,pso,21});
+        native(shader_pso(shaders,standard,offsets,true,InputCase::offset,RootCase::direct));
+        native(tag,Binding::foreign);
+        native(tag,Binding::predicated);
+        const shader_fixture::Case unsupported{standard.hash,Pass::none,shader_fixture::Family::standard,true,0};
+        native(shader_pso(shaders,unsupported,offsets,false,InputCase::captured,RootCase::direct));
+        {
+            Commands duplicate;
+            auto a=issue(duplicate,targets[0],tag,0,false);
+            auto b=issue(duplicate,targets[0],tag,0,false);
+            duplicate.execute();
+            a.check(reference(0,0));
+            b.check(reference(0,0));
+        }
+        {
+            std::vector<std::shared_ptr<const unsigned>> held;
+            while (auto slot=shape_slots.acquire(fence->GetCompletedValue())) held.push_back(slot);
+            native(tag);
+        }
+        CloseHandle(observer_output.exchange(INVALID_HANDLE_VALUE));
+        std::ifstream file(path);
+        const std::string logs{std::istreambuf_iterator<char>(file),{}};
+        for (auto reason : {"unverified_root","unsupported_position_layout","unsupported_pipeline","pipeline_metadata_missing",
+                            "owner_mismatch","ambiguous_draw","weight_slots_exhausted"})
+            assert(logs.find(std::string("reason=")+reason)!=logs.npos);
+        assert(logs.find("reason=unsupported_pipeline requested=1 vs=819ee0d4a8c60f30 rt=0 dsv=D32_FLOAT(40)")!=logs.npos);
+        assert(logs.find("depth_write=1 depth_func=GREATER_EQUAL(7)")!=logs.npos);
+        assert(logs.find("draw_skipped frame=121 ")!=logs.npos);
+        assert(logs.find("draw_skipped frame=")==logs.find("draw_skipped frame=121 "));
+        std::cout<<"PASS standard forward GPU, strict roots, sampled rejection reasons and native fallback\n";
     }
     for (const auto& legacy : {shader_fixture::face_forward,shader_fixture::stocking_forward}) {
         auto tag=shader_pso(shaders,legacy,offsets,false,InputCase::captured,RootCase::direct);

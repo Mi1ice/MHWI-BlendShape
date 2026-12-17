@@ -119,7 +119,9 @@ TaggedPass shader_pso(const fs::path& dir, const shader_fixture::Case& c, shader
         <<" pass="<<int(c.pass)<<" input="<<int(input)<<" root="<<int(root_case)<<std::endl;
     assert(SUCCEEDED(hr));
     const auto tag=metadata<DrawPipeline>(pipeline.Get(),pipeline_tag);
-    if (input==InputCase::captured || input==InputCase::append) {
+    if (c.pass==Pass::none) {
+        assert(tag && tag->pass==Pass::none && !tag->record_layout);
+    } else if (input==InputCase::captured || input==InputCase::append) {
         const UINT expected=early ? early_slot : metadata<UINT>(desc.pRootSignature,model_root_tag).value_or(UINT_MAX);
         assert(tag && tag->pass==c.pass && tag->family==c.family && tag->record_layout && tag->model_parameter==expected);
         assert(tag->require_verified_root==strict);

@@ -85,6 +85,17 @@ struct DrawPipeline {
     UINT model_parameter{UINT_MAX};
     bool require_verified_root{};
 };
+// Optional diagnostics never serve as evidence of an eligible pipeline.
+constexpr GUID pipeline_log_tag{0xa61413f5, 0xf9b9, 0x4b9a, {0xab, 0xb0, 0x11, 0xfe, 0x45, 0xbc, 0xc3, 0xff}};
+struct PipelineLog {
+    unsigned long long vs;
+    UINT targets;
+    DXGI_FORMAT dsv;
+    BOOL depth;
+    D3D12_DEPTH_WRITE_MASK writes;
+    D3D12_COMPARISON_FUNC comparison;
+    bool rejected_position;
+};
 constexpr GUID root_tag{0xc80bd5fd, 0x66a7, 0x484b, {0xa3, 0x25, 0xa7, 0x96, 0x5b, 0x03, 0x35, 0x2b}};
 constexpr GUID model_root_tag{0x70e90678, 0x0e37, 0x43d1, {0xb9,0x49,0xae,0x26,0x1b,0x54,0x98,0xea}};
 constexpr GUID committed_mesh_tag{0x34e7ce95, 0x5780, 0x4f89, {0xac, 0xec, 0xbd, 0x4d, 0x64, 0x29, 0xa7, 0x86}};
@@ -217,6 +228,16 @@ UINT64 predicate_offset(unsigned slot, mhwi::EquipmentDrawPass pass) {
 std::atomic<bool> equipment_reader_ready{false};
 void refresh_equipment(); // Caller holds state_mutex.
 
+bool sample_draw_log() noexcept {
+    return observer_output.load() != INVALID_HANDLE_VALUE && frame % 120 == 0;
+}
+
+void log_target_skip(DrawTarget target, const char* reason) noexcept {
+    if (sample_draw_log())
+        log("draw_skipped frame=%llu part=%s lod0=%u reason=%s requested=1\n",
+            frame+1, mhwi::equipment::part_names[target.first], target.second, reason);
+}
+
 std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDrawPass pass,
                                           DrawTarget target, const std::shared_ptr<mhwi::VerifiedMeshStream>& vertices,
                                           const SampledRecord& record, const mhwi::equipment::Preview& preview,
@@ -238,6 +259,7 @@ std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDra
     const auto completed = fence->GetCompletedValue();
     auto slot = shape_slots.acquire(completed);
     if (!slot) {
+        log_target_skip(target, completed == UINT64_MAX ? "fence_unavailable" : "weight_slots_exhausted");
         log("fallback reason=weight_slots completed=%llu\n", completed);
         return {};
     }
@@ -491,6 +513,29 @@ void STDMETHODCALLTYPE set_predicate(List* list, ID3D12Resource* buffer, UINT64 
     lists[list].predicated = buffer != nullptr;
 }
 
+void log_pipeline_skip(const ListState& state, DrawTarget target, unsigned physical, UINT indices,
+                       const DrawPipeline* pipeline, const char* reason) noexcept {
+    const auto info = metadata<PipelineLog>(state.pipeline, pipeline_log_tag);
+    if (info && info->dsv == DXGI_FORMAT_D16_UNORM) return; // Native shadows are expected.
+    if (!pipeline) reason = info && info->rejected_position ? "unsupported_position_layout" : "pipeline_metadata_missing";
+    const auto part = mhwi::equipment::part_names[target.first];
+    if (!info) {
+        log("draw_skipped frame=%llu part=%s lod0=%u record=%u reason=%s requested=1 stride=%u indices=%u\n",
+            frame+1, part, target.second, physical, reason, state.vertex.StrideInBytes, indices);
+        return;
+    }
+    char vs[17] = "unavailable";
+    if (info->vs) std::snprintf(vs, sizeof(vs), "%016llx", info->vs);
+    const char* comparison = info->comparison == D3D12_COMPARISON_FUNC_GREATER_EQUAL ? "GREATER_EQUAL" :
+                             info->comparison == D3D12_COMPARISON_FUNC_EQUAL ? "EQUAL" : "other";
+    log("draw_skipped frame=%llu part=%s lod0=%u record=%u reason=%s requested=1 vs=%s rt=%u "
+        "dsv=%s(%u) depth_enable=%d depth_write=%u depth_func=%s(%u) stride=%u indices=%u pso_slot=%d bound_slot=%d\n",
+        frame+1, part, target.second, physical, reason, vs, info->targets,
+        info->dsv == DXGI_FORMAT_D32_FLOAT ? "D32_FLOAT" : "other", unsigned(info->dsv), info->depth,
+        unsigned(info->writes), comparison, unsigned(info->comparison), state.vertex.StrideInBytes, indices,
+        pipeline ? int(pipeline->model_parameter) : -1, state.model_parameter ? int(*state.model_parameter) : -1);
+}
+
 void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start, INT base, UINT first) {
     UINT64 gate_offset = 0;
     D3D12_VERTEX_BUFFER_VIEW original_vertex{}, deformed_vertex{};
@@ -536,7 +581,8 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
             if (record) {
                 const auto pipeline = metadata<DrawPipeline>(state.pipeline, pipeline_tag);
                 const auto pass = pipeline ? pipeline->pass : mhwi::EquipmentDrawPass::none;
-                if (observer_output.load() != INVALID_HANDLE_VALUE && frame % 120 == 0)
+                const bool sample = sample_draw_log();
+                if (sample)
                     log("record_binding frame=%llu part=%u lod0=%u physical=%u pass=%d family=%d vb=0x%llx ib=0x%llx prefix=%u stride=%u start=%u count=%u base=%d\n",
                         frame+1, record_target.first, record_target.second, resource->data.geometry.record,
                         static_cast<int>(pass), pipeline ? static_cast<int>(pipeline->family) : -1,
@@ -545,7 +591,11 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                 log("classification pso_seen=%d pass=%d b1=%d addr=0x%llx dsv=0x%llx index=0x%llx b3=0x%llx\n",
                     pipeline.has_value(), static_cast<int>(pass), static_cast<int>(state.b1.binding().state),
                     state.b1.binding().address, static_cast<unsigned long long>(state.dsv), state.index.BufferLocation, state.parameter21);
-                if (pass != mhwi::EquipmentDrawPass::none) {
+                if (pass == mhwi::EquipmentDrawPass::none) {
+                    if (sample && record->requested)
+                        log_pipeline_skip(state, record_target, resource->data.geometry.record, indices,
+                                          pipeline ? &*pipeline : nullptr, "unsupported_pipeline");
+                } else {
                     PairKey key{state.dsv, state.index.BufferLocation + UINT64(start) * 2, state.parameter21,
                                       state.index.SizeInBytes, state.index.Format};
                     const auto binding = state.b1.binding();
@@ -563,6 +613,9 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                         ? pipeline->model_parameter == owner_slot && state.model_parameter == owner_slot
                         : state.model_parameter.value_or(pipeline->model_parameter) == owner_slot ||
                           (!state.model_parameter && pipeline->model_parameter == UINT_MAX && (slot5_depth || leg_depth));
+                    if (sample && record->requested && (!pipeline->record_layout || !owner_layout))
+                        log_pipeline_skip(state, record_target, resource->data.geometry.record, indices, &*pipeline,
+                                          !pipeline->record_layout ? "unsupported_pipeline" : "unverified_root");
                     if (can_submit_weights && predicates_ready && state.last_queue == target_queue.Get() &&
                         record->requested && pipeline->record_layout && owner_layout && vertices &&
                         state.has_reset && !state.predicated && (state.dsv || pass == mhwi::EquipmentDrawPass::forward)) {
@@ -636,8 +689,10 @@ bool find_visible_draws(const std::vector<Candidate>& candidates, std::size_t fi
     const auto& [dsv, index, b3, index_size, index_format] = depth.key;
     if (!index || !b3 || !index_size || index_format == DXGI_FORMAT_UNKNOWN) return false;
     if (depth.pass == mhwi::EquipmentDrawPass::forward) {
-        return std::count_if(candidates.begin(), candidates.end(),
+        const bool unique = std::count_if(candidates.begin(), candidates.end(),
             [&](const auto& candidate) { return candidate.key == depth.key; }) == 1;
+        if (!unique && depth.weight) log_target_skip(depth.weight->target, "ambiguous_draw");
+        return unique;
     }
     if (depth.pass != mhwi::EquipmentDrawPass::depth || !dsv) return false;
 
@@ -647,6 +702,7 @@ bool find_visible_draws(const std::vector<Candidate>& candidates, std::size_t fi
         ++matches;
         if (i > first && candidates[i].pass == mhwi::EquipmentDrawPass::color) second = i;
     }
+    if (matches > 2 && depth.weight) log_target_skip(depth.weight->target, "ambiguous_draw");
     return matches == 2 && second > first;
 }
 
@@ -712,7 +768,10 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
             if (!find_visible_draws(batch, i, color)) continue;
             pairs.emplace_back(i, color);
             const auto& weight = batch[i].weight;
-            if (weight && !draw_belongs_to(std::get<2>(batch[i].key), equipment_owner(weight->part))) continue;
+            if (weight && !draw_belongs_to(std::get<2>(batch[i].key), equipment_owner(weight->part))) {
+                log_target_skip(weight->target, "owner_mismatch");
+                continue;
+            }
             // A wear can change between recording and submission. Only current
             // pairs participate in ambiguity checks and atomic group availability.
             if (!weight || weight->sampled_frame != frame) continue;
@@ -735,7 +794,10 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
         unsigned ready = 0;
         for (unsigned i = 0; i < selected_count; ++i) {
             const auto& weight = batch[selected[i].first].weight;
-            if (ambiguous.count(weight->target)) continue;
+            if (ambiguous.count(weight->target)) {
+                log_target_skip(weight->target, "ambiguous_draw");
+                continue;
+            }
             selected[ready++] = selected[i];
         }
         selected_count = ready;
@@ -996,7 +1058,10 @@ HRESULT STDMETHODCALLTYPE create_pipeline(ID3D12Device* device, const D3D12_GRAP
         if (SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&pipeline)))) {
             auto family = mhwi::ShaderFamily::standard;
             bool require_verified_root{};
-            const auto pass = mhwi::classify_equipment_pipeline(*desc, family, &require_verified_root);
+            const bool observe = observer_output.load() != INVALID_HANDLE_VALUE;
+            unsigned long long vs{};
+            const auto pass = mhwi::classify_equipment_pipeline(*desc, family, &require_verified_root, observe ? &vs : nullptr);
+            bool rejected_position = false;
             if (pass != mhwi::EquipmentDrawPass::none) {
                 const auto* inputs = desc->InputLayout.pInputElementDescs;
                 const bool known_position = inputs && desc->InputLayout.NumElements &&
@@ -1004,11 +1069,18 @@ HRESULT STDMETHODCALLTYPE create_pipeline(ID3D12Device* device, const D3D12_GRAP
                     inputs[0].InputSlot == 0 && inputs[0].Format == DXGI_FORMAT_R32G32B32_FLOAT &&
                     inputs[0].InputSlotClass == D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA &&
                     (inputs[0].AlignedByteOffset == 0 || inputs[0].AlignedByteOffset == D3D12_APPEND_ALIGNED_ELEMENT);
-                if (!known_position) {
-                    log("fallback reason=unverified_position_layout\n");
-                    pipeline->Release();
-                    return status;
-                }
+                rejected_position = !known_position;
+            }
+            if (observe) {
+                const auto& depth = desc->DepthStencilState;
+                const PipelineLog info{vs, desc->NumRenderTargets, desc->DSVFormat, depth.DepthEnable,
+                                       depth.DepthWriteMask, depth.DepthFunc, rejected_position};
+                pipeline->SetPrivateData(pipeline_log_tag, sizeof(info), &info);
+            }
+            if (rejected_position) {
+                log("fallback reason=unverified_position_layout\n");
+                pipeline->Release();
+                return status;
             }
             const bool record_layout = (pass == mhwi::EquipmentDrawPass::depth && desc->NumRenderTargets == 0) ||
                 (pass == mhwi::EquipmentDrawPass::color && desc->NumRenderTargets == 6) ||

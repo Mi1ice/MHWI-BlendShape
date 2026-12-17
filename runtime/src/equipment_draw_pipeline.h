@@ -15,8 +15,10 @@ enum class ShaderFamily { standard, face, leg, equipment_vertices, equipment_dep
 
 // Compute once when the original graphics PSO description is available.
 inline EquipmentDrawPass classify_equipment_pipeline(const D3D12_GRAPHICS_PIPELINE_STATE_DESC& pso, ShaderFamily& matched_family,
-                                                  bool* require_verified_root = nullptr) {
+                                                  bool* require_verified_root = nullptr,
+                                                  unsigned long long* vs_prefix = nullptr) {
     if (require_verified_root) *require_verified_root = false;
+    if (vs_prefix) *vs_prefix = 0;
     using Digest = std::array<unsigned char, 32>;
     constexpr Digest depth_vs = {
         0x97,0xf1,0x17,0x85,0x61,0x63,0x94,0xf8,0x9b,0xf6,0x21,0xf6,0x20,0x58,0xde,0xaa,
@@ -113,6 +115,9 @@ inline EquipmentDrawPass classify_equipment_pipeline(const D3D12_GRAPHICS_PIPELI
     if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<PUCHAR>(bytes),
                    static_cast<ULONG>(vs.BytecodeLength), hash.data(), static_cast<ULONG>(hash.size())) < 0)
         return EquipmentDrawPass::none;
+    if (vs_prefix) {
+        for (unsigned i = 0; i < 8; ++i) *vs_prefix = (*vs_prefix << 8) | hash[i];
+    }
     ShaderFamily family;
     const bool verified_forward = forward && writes && (hash == demon_forward_vs || hash == color_vs);
     if (verified_forward || (forward && hash == (writes ? face_color_vs : stocking_forward_vs))) {
