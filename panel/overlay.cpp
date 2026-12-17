@@ -25,6 +25,7 @@ struct Renderer {
     struct Frame {ComPtr<ID3D12CommandAllocator> allocator;UINT64 fence=0;};
     Input& input;
     View view;
+    PanelLayout layout;
     ComPtr<ID3D12Device> device;
     ComPtr<ID3D12CommandQueue> queue;
     ComPtr<ID3D12DescriptorHeap> rtvs,srvs;
@@ -88,22 +89,17 @@ struct Renderer {
         };
         dx12=ImGui_ImplDX12_Init(&init);if(!dx12)throw std::runtime_error("DX12 backend initialization failed");
     }
-    bool Draw(IDXGISwapChain3* swap,ID3D12CommandQueue* commands,HWND window){
+    bool Draw(IDXGISwapChain3* swap,ID3D12CommandQueue* commands,HWND window,camera::Preview& preview){
         Input::OwnCalls own;
         if(!count)Initialize(swap,commands,window);
         auto& frame=frames[sequence%count];if(frame.fence&&fence->GetCompletedValue()<frame.fence)return false;
         const auto index=swap->GetCurrentBackBufferIndex();if(index>=count)throw std::runtime_error("Invalid backbuffer index");
         ImGui::SetCurrentContext(input.context);ImGui_ImplDX12_NewFrame();ImGui_ImplWin32_NewFrame();input.PollMouse();ImGui::NewFrame();input.FrameInput();
-        const auto extent=ImGui::GetMainViewport()->WorkSize;
-        const float marginX=extent.x>528?24.f:0.f,marginY=extent.y>468?24.f:0.f;
-        ImGui::SetNextWindowPos(ImVec2(ImGui::GetMainViewport()->WorkPos.x+marginX,ImGui::GetMainViewport()->WorkPos.y+marginY),ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2((std::min)(860.f,extent.x-2*marginX),(std::min)(720.f,extent.y-2*marginY)),ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSizeConstraints(ImVec2((std::min)(480.f,extent.x),(std::min)(420.f,extent.y)),extent);bool opened=true;
-        if(ImGui::Begin("MHWI-BlendShape###MHWI-BlendShape",&opened,ImGuiWindowFlags_NoCollapse)){
-            const auto position=ImGui::GetWindowPos(),size=ImGui::GetWindowSize();const auto* viewport=ImGui::GetMainViewport();
-            const auto inside=ContainPanel({viewport->WorkPos.x,viewport->WorkPos.y,extent.x,extent.y},{position.x,position.y,size.x,size.y});
-            ImGui::SetWindowPos(ImVec2(inside.x,inside.y));ImGui::SetWindowSize(ImVec2(inside.w,inside.h));
-            view.draw();
+        bool opened=true;
+        if(layout.begin(opened)){
+            if (ImGui::BeginChild("panel-content")) view.draw();
+            ImGui::EndChild();
+            preview.controls();
         }ImGui::End();
         if(!opened) input.RequestClose();
         ImGui::Render();
@@ -146,7 +142,7 @@ State* state=nullptr;
 float* CameraView(uintptr_t camera, float* out) {
     auto& preview = state->previewCamera;
     auto* view = reinterpret_cast<camera::ViewFn>(preview.game + camera::native)(camera, out);
-    if (view == out && state->input.Capturing() && state->input.queueReady && !state->resizing)
+    if (view == out && state->input.Focused() && state->input.queueReady && !state->resizing)
         preview.apply(reinterpret_cast<uintptr_t>(_ReturnAddress()), camera, view);
     return view;
 }
@@ -211,7 +207,7 @@ void Render(IDXGISwapChain* swap,UINT flags){
     state->queueAddress=reinterpret_cast<uintptr_t>(state->queue.Get());state->input.queueReady=true;
     if(swap!=state->active||!state->input.Capturing())return;
     ComPtr<IDXGISwapChain3> modern;Require(swap->QueryInterface(IID_PPV_ARGS(&modern)));
-    if(state->renderer.Draw(modern.Get(),state->queue.Get(),state->input.window))state->drawn++;else state->busy++;
+    if(state->renderer.Draw(modern.Get(),state->queue.Get(),state->input.window,state->previewCamera))state->drawn++;else state->busy++;
 }
 inline thread_local bool presenting=false;
 struct PresentScope{bool outer=!presenting;PresentScope(){presenting=true;}~PresentScope(){if(outer)presenting=false;}};
@@ -298,7 +294,7 @@ void RunExpressions(const std::filesystem::path& game) {
         }
         configuration.flush(files, GetTickCount64());
         auto& preview = state->previewCamera;
-        preview.maintain(state->input.Capturing() && state->faceHair.supported());
+        preview.maintain(state->input.Focused() && preview.wanted() && state->faceHair.supported());
         const auto before = preview.installed ? camera::scene(preview.game) : camera::Scene{};
         const auto checked = visibility::Clock::now();
         view.discover(files, state->faceHair);
@@ -308,7 +304,7 @@ void RunExpressions(const std::filesystem::path& game) {
             const bool active = view.update(lock, state->capture, state->sample, available);
             if (!available && !expressions.session->HasControl()) return;
             delay = view.delay(active);
-            if (preview.installed && state->input.Capturing()) {
+            if (preview.installed) {
                 const auto& live = configuration.snapshot();
                 if (live && before.camera && camera::scene(preview.game) == before)
                     preview.publish(before, &*live, checked);
@@ -340,10 +336,8 @@ DWORD WINAPI Worker(void* value){
     state=new State;
     state->input.onVisibility=[](bool shown) {
         auto& view = state->renderer.view;
-        if (!shown) {
-            state->previewCamera.publish();
-            view.hidePreview();
-        }
+        state->previewCamera.visibility(shown);
+        if (!shown) view.hidePreview();
         if (view.expressions.wake) SetEvent(view.expressions.wake);
     };
     try {

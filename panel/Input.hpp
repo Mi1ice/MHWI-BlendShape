@@ -46,7 +46,8 @@ struct Input {
     std::atomic_uint imeError=0;std::atomic_uint64_t imeActivations=0,imeCompositions=0,languageChanges=0,dragBounds=0;
     struct OwnCalls {bool before=internal;OwnCalls(){internal=true;}~OwnCalls(){internal=before;}};
     enum {Async,Key,Keyboard,Warp,Clip,CursorCount,CursorShape,KeyboardState,KeyboardData,MouseState,MouseData,RawData,Translate};
-    bool Capturing()const{return available.load()&&visible.load()&&GetForegroundWindow()==window;}
+    bool Focused()const{return available.load()&&GetForegroundWindow()==window;}
+    bool Capturing()const{return visible.load()&&Focused();}
     SHORT Physical(int key)const{return hooks[Async].original<decltype(&GetAsyncKeyState)>()(key);}
     SHORT MessageKey(int key)const{OwnCalls own;return hooks[Key].original<decltype(&GetKeyState)>()(key);}
     unsigned Modifiers()const{return ((MessageKey(VK_CONTROL)&0x8000)?1u:0u)|((MessageKey(VK_SHIFT)&0x8000)?2u:0u)|((MessageKey(VK_MENU)&0x8000)?4u:0u)|(((MessageKey(VK_LWIN)|MessageKey(VK_RWIN))&0x8000)?8u:0u);}
