@@ -23,18 +23,19 @@ struct Preview {
     uint64_t handle{};
     uint32_t ordinal{};
     std::vector<Key> keys;
+    std::unordered_map<std::string, uint32_t> byName;
 
     bool select(const MHWI_EquipmentInfo& info, uint32_t mesh) {
         if (info.generation && info.generation == handle && mesh == ordinal) return true;
         handle = 0;
         keys.clear();
-        std::unordered_map<std::string, size_t> byName;
+        byName.clear();
         std::vector<std::string> names;
         const auto end = mesh == allMeshes ? info.mesh_count : mesh + 1;
         for (uint32_t m = mesh == allMeshes ? 0 : mesh; m < end; ++m) {
             if (!readEquipmentNames(api, info.generation, m, names)) return false;
             for (uint32_t k = 0; k < names.size(); ++k) {
-                const auto [it, added] = byName.try_emplace(names[k], keys.size());
+                const auto [it, added] = byName.try_emplace(names[k], static_cast<uint32_t>(keys.size()));
                 if (added) keys.push_back({std::move(names[k]), {}});
                 keys[it->second].members.push_back({m, k});
             }

@@ -684,6 +684,11 @@ int wmain(int argc, wchar_t** argv) {
     view.hidePreview();
     view.readVisible(start + 3s);
     assert(reads == 6 && !view.weights[2]);
+    view.onlyNonzero = true;
+    view.refreshPreview();
+    assert(view.filtered.empty() && reads == 6); // External .8 is not manual configuration.
+    view.onlyNonzero = false;
+    view.filterKeys();
     showPage(view);
     assert(reads == 12);
     std::puts("PASS sparse display readback, newly visible members, 1 Hz static refresh and reopen");
@@ -745,6 +750,18 @@ int wmain(int argc, wchar_t** argv) {
     view.mesh = panel::allMeshes;
     view.refreshPreview();
     assert(view.controlled(2));
+    view.onlyNonzero = true;
+    reads = 0;
+    view.refreshPreview();
+    assert((view.filtered == std::vector<uint32_t>{4,0,2}) && reads == 0);
+    strcpy_s(view.search, "宽");
+    view.filterKeys();
+    assert(view.filtered == std::vector<uint32_t>{2});
+    view.search[0] = '\0';
+    view.onlyNonzero = false;
+    view.filterKeys();
+    assert((view.filtered == std::vector<uint32_t>{0,1,2,3,4}));
+    std::puts("PASS filter manual rows, merged control precedence, search, original order and no weight reads");
     const auto controlledStart = Clock::now();
     view.visible = {2};
     reads = 0;
@@ -768,6 +785,11 @@ int wmain(int argc, wchar_t** argv) {
     view.automatic(false);
     reject = true;
     assert(tick() && session.Entries()[0].restoring && session.Entries()[0].writeFailed);
+    view.onlyNonzero = true;
+    view.refreshPreview();
+    assert((view.filtered == std::vector<uint32_t>{0,1}) && view.controlled(1));
+    view.onlyNonzero = false;
+    view.filterKeys();
     reject = false;
     view.edit(1, .1f);
     assert(!tick() && !session.HasControl());
@@ -916,6 +938,30 @@ int wmain(int argc, wchar_t** argv) {
     assert(writes[0].members.front().weight < lastDrag && view.weights[2]->value == lastDrag);
     assert(readConfig(files, gear).equipment.manual.at(wide0) == lastDrag);
     std::puts("PASS T08 two real slider gestures, one pending edit and one independent finish per gesture");
+    const auto checkX = 850 - 2*ImGui::GetStyle().WindowPadding.x - ImGui::GetFontSize()*20 -
+        ImGui::GetStyle().ItemSpacing.x - ImGui::GetFrameHeight() - ImGui::GetStyle().ItemInnerSpacing.x -
+        ImGui::CalcTextSize("只显示非0").x + 6;
+    clickEquipment(checkX, searchY + 6);
+    assert(view.onlyNonzero && view.filtered == std::vector<uint32_t>{2});
+    equipmentPage();
+    io.AddMousePosEvent(equipmentOrigin.x + 500, rowY);
+    equipmentPage();
+    io.AddMouseButtonEvent(0,true);
+    equipmentPage();
+    io.AddMousePosEvent(equipmentOrigin.x + 300, rowY);
+    equipmentPage();
+    assert(view.weights[2]->value == 0 && view.editing == 2u && view.filtered.size() == 1);
+    equipmentPage();
+    assert(view.filtered.size() == 1);
+    io.AddMouseButtonEvent(0,false);
+    equipmentPage();
+    assert(!view.editing && view.filtered.empty());
+    view.edit(2, lastDrag, true);
+    equipmentPage();
+    equipmentPage();
+    equipmentPage();
+    assert(view.filtered.size() == 1 && view.weights[2]->value == lastDrag);
+    std::puts("PASS filter keeps zero during drag and removes on release");
     assert(MHWI_SetEquipmentKey(waist.generation, 0, 2, 0));
     view.readVisible(Clock::now() + 1s);
     clickEquipment(800, rowY);
@@ -927,6 +973,11 @@ int wmain(int argc, wchar_t** argv) {
     io.AddKeyEvent(ImGuiKey_Enter, false);
     equipmentPage();
     assert(!view.weights[2]->mixed && view.weights[2]->value == 0);
+    assert(view.filtered.empty());
+    clickEquipment(checkX, searchY + 6);
+    assert(!view.onlyNonzero && view.filtered == std::vector<uint32_t>{2});
+    equipmentPage();
+    std::puts("PASS filter numeric zero and checkbox restore with search");
     auto merged = readConfig(files, gear).equipment;
     assert(merged.manual.at(wide0) == 0 && merged.manual.at(wide1) == 0);
     // Returning to the last readback must replace the pending middle value.
@@ -963,6 +1014,29 @@ int wmain(int argc, wchar_t** argv) {
     view.mesh = panel::allMeshes;
     view.refreshPreview();
     std::puts("PASS T02 ImGui search, slider and numeric input on merged and single rows, per-member readback and disk");
+    // Reload all loaded blocks even when the search only shows one merged row.
+    static std::vector<std::pair<uint64_t,uint32_t>> reloads;
+    view.preview.api.reload = [](uint64_t handle, uint32_t ordinal) {
+        reloads.emplace_back(handle, ordinal);
+        return MHWI_ReloadEquipmentPreviewChecked(handle, ordinal);
+    };
+    const auto beforeReload = waist.generation;
+    clickEquipment(25, searchY + 6);
+    assert(reloads.size() == 2 && reloads[0].first == beforeReload && reloads[0].second == 0);
+    assert(reloads[1].first != beforeReload && reloads[1].second == 1);
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && waist.generation != reloads[1].first);
+    assert(view.mesh == panel::allMeshes && view.preview.handle == waist.generation);
+    assert(std::strstr(view.notice, "重载成功") && view.filtered == std::vector<uint32_t>{2});
+    view.preview.api.reload = [](uint64_t handle, uint32_t ordinal) -> int {
+        if (ordinal == 0) return MHWI_PREVIEW_RETAINED_INVALID;
+        return MHWI_ReloadEquipmentPreviewChecked(handle, ordinal);
+    };
+    view.reload();
+    assert(!tick() && std::strstr(view.notice, "部分子网格"));
+    assert(MHWI_EquipmentAt(MHWI_WAIST, &waist) && view.preview.handle == waist.generation);
+    view.preview.api.reload = preview.api.reload;
+    view.notice = "";
+    std::puts("PASS reload all from merged UI, fresh handle per block, search preserved and partial failure reported");
     // Exercise the real widgets with ImGui input and the worker command queue.
     state.enumerate = true;
     assert(!tick());

@@ -18,7 +18,7 @@ inline const char* reloadMessage(int result) {
     case MHWI_PREVIEW_RETAINED_INVALID: return "文件格式无效，仍在预览上次成功加载的版本。";
     case MHWI_PREVIEW_RETAINED_BASE_MISMATCH: return "基础网格不匹配，仍在预览上次成功加载的版本。";
     case MHWI_PREVIEW_RETAINED_TOO_LARGE: return "本次加载的容量或内存不足，仍在预览上次成功加载的版本。";
-    default: return "重载被拒绝，请重新选择当前装备和子网格。";
+    default: return "重载被拒绝，请确认当前装备后重试。";
     }
 }
 
@@ -62,6 +62,9 @@ struct View {
     std::vector<std::optional<Weight>> weights;
     char search[256]{};
     std::vector<uint32_t> filtered, visible, nextVisible;
+    bool onlyNonzero{};
+    std::optional<uint32_t> editing;
+    std::vector<uint32_t> nonzeroRows;
     bool resetScroll{};
     uint32_t status{};
     bool refresh{}; // Equipment tab is open. Worker ticks also observe restores between frames.
@@ -81,12 +84,43 @@ struct View {
         noticeMesh = mesh;
     }
 
-    void filterKeys() {
+    void filterKeys(bool restart = true) {
         filtered.clear();
         const std::string_view query(search);
-        for (uint32_t i = 0; i < preview.keys.size(); ++i)
+        auto include = [&](uint32_t i) {
             if (matchesKey(preview.keys[i].name, query)) filtered.push_back(i);
-        resetScroll = true;
+        };
+        if (onlyNonzero) {
+            for (auto i : nonzeroRows) include(i);
+        } else {
+            for (uint32_t i = 0; i < preview.keys.size(); ++i) include(i);
+        }
+        if (restart) resetScroll = true;
+    }
+
+    // Worker only. Resolve sparse configuration and control records against this selection.
+    void refreshNonzero(const cfg::Slot& slot) {
+        nonzeroRows.clear();
+        auto include = [&](uint32_t ordinal, const std::string& name) {
+            const auto it = preview.byName.find(name);
+            if (it == preview.byName.end()) return;
+            const auto& members = preview.keys[it->second].members;
+            if (std::ranges::any_of(members, [&](auto member) { return member.mesh == ordinal; }))
+                nonzeroRows.push_back(it->second);
+        };
+        if (slot.ready()) for (const auto& [key, value] : slot.value.equipment.manual)
+            if (value != 0) include(key.first, key.second);
+        for (const auto& entry : expressions.session->Entries()) {
+            const auto& target = entry.binding.target;
+            if (entry.original && entry.wear == wear && target.part == part && target.model == info.model_path)
+                include(target.mesh, target.name);
+        }
+        if (editing) nonzeroRows.push_back(*editing);
+        std::ranges::sort(nonzeroRows);
+        nonzeroRows.erase(std::unique(nonzeroRows.begin(), nonzeroRows.end()), nonzeroRows.end());
+        if (expressions.session->HasControl())
+            std::stable_partition(nonzeroRows.begin(), nonzeroRows.end(), [&](auto i) { return !controlled(i); });
+        filterKeys(false);
     }
 
     bool controlled(uint32_t index) const {
@@ -318,15 +352,38 @@ struct View {
 
     void reload() {
         expressions.post([this, id = identity(), ordinal = mesh] {
-            if (ordinal == panel::allMeshes || !selected(id, ordinal)) { stale(); return; }
+            if (!selected(id, ordinal)) { stale(); return; }
             if (!current(id)) { configuration.invalidate(); stale(); return; }
-            const int result = preview.reload();
-            if (result == MHWI_PREVIEW_LOADED || result == MHWI_PREVIEW_REJECTED) configuration.invalidate();
-            MHWI_EquipmentInfo live{};
-            if (!preview.api.at(part, &live) || preview.api.wear(live.generation) != id.wear ||
-                live.model_path != id.file.model) { stale(); return; }
-            message(reloadMessage(result), result == MHWI_PREVIEW_LOADED ? ui::Tone::Success : ui::Tone::Warning,
-                    live.generation);
+            const bool all = ordinal == panel::allMeshes;
+            auto handle = id.generation;
+            bool loaded = false;
+            int failure = MHWI_PREVIEW_LOADED;
+            const auto end = all ? info.mesh_count : ordinal + 1;
+            for (uint32_t i = all ? 0 : ordinal; i < end; ++i) {
+                if (all && !counts[i]) continue;
+                const int result = all ? preview.api.reload(handle, i) : preview.reload();
+                if (result != MHWI_PREVIEW_LOADED) {
+                    failure = result;
+                    if (result == MHWI_PREVIEW_REJECTED) break;
+                    continue;
+                }
+                // Each successful block replaces the selection handle, even for the same wear.
+                loaded = true;
+                MHWI_CharacterSnapshot live{};
+                const auto& equipment = live.equipment[part];
+                if (!snapshot(&live) || !live.player_address || live.target_id != id.target ||
+                    live.wear[part] != id.wear || equipment.model_path != id.file.model ||
+                    equipment.mesh_count != info.mesh_count || !equipment.generation) {
+                    configuration.invalidate();
+                    stale();
+                    return;
+                }
+                handle = equipment.generation;
+            }
+            if (loaded || failure == MHWI_PREVIEW_REJECTED) configuration.invalidate();
+            if (loaded && failure != MHWI_PREVIEW_LOADED)
+                message("部分子网格已重载，其余子网格未更新。", ui::Tone::Warning, handle);
+            else message(reloadMessage(failure), loaded ? ui::Tone::Success : ui::Tone::Warning, handle);
         });
     }
 
@@ -386,6 +443,7 @@ struct View {
 
     void hidePreview() {
         refresh = false;
+        editing.reset();
         for (auto i : visible) weights[i].reset();
         visible.clear();
     }
@@ -450,12 +508,15 @@ struct View {
             }
             if (!preview.select(info, mesh)) return;
             weights.resize(preview.keys.size());
+            editing.reset();
+            nonzeroRows.clear();
             filterKeys();
         }
         if (weights.empty()) {
             if (mesh != panel::allMeshes && !preview.api.status(info.generation, mesh, &status)) status = UINT32_MAX;
             return;
         }
+        if (onlyNonzero) refreshNonzero(*slot);
         readVisible(Clock::now());
     }
 
@@ -482,6 +543,11 @@ struct View {
         ImGui::PushID(static_cast<int>(mesh));
         ImGuiListClipper clipper;
         clipper.Begin(static_cast<int>(filtered.size()), rowHeight);
+        if (onlyNonzero && editing) {
+            const auto it = std::ranges::find(filtered, *editing);
+            if (it != filtered.end()) clipper.IncludeItemByIndex(static_cast<int>(it-filtered.begin()));
+        }
+        editing.reset();
         while (clipper.Step()) for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row) {
             const auto i = filtered[row];
             nextVisible.push_back(i);
@@ -512,7 +578,7 @@ struct View {
                     changed = true;
                 }
                 if (ImGui::IsItemActivated()) ++sliderGesture;
-                if (ImGui::IsItemActive()) sliderInput = value;
+                if (ImGui::IsItemActive()) { sliderInput = value; editing = i; }
                 const bool dragging = ImGui::IsItemActive() && ImGui::GetCurrentContext()->ActiveIdSource == ImGuiInputSource_Mouse;
                 if (changed) edit(i, value, false, dragging ? sliderGesture : 0);
                 if (ImGui::IsItemDeactivatedAfterEdit()) finishEdit();
@@ -522,6 +588,7 @@ struct View {
                 ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
                 if (ImGui::InputFloat("##weight", &value, 0, 0, "%.7g", ImGuiInputTextFlags_EnterReturnsTrue))
                     edit(i, value, true);
+                if (ImGui::IsItemActive()) editing = i;
                 ImGui::PopItemFlag();
             } else ui::Line("等待读取", ui::Tone::Muted);
             ImGui::PopID();
@@ -529,7 +596,8 @@ struct View {
         ImGui::PopID();
         ImGui::PopID();
         ImGui::EndTable();
-        // Both lists are ordered by key index. Keep a detached focus row, never the gap.
+        // Display groups can reorder keys. Keep the sparse readback list in index order.
+        if (onlyNonzero) std::ranges::sort(nextVisible);
         for (auto i : visible)
             if (!std::ranges::binary_search(nextVisible, i)) weights[i].reset();
         visible.swap(nextVisible);
@@ -648,13 +716,17 @@ struct View {
             return;
         }
         const auto width = ImGui::GetContentRegionAvail().x;
-        ImGui::BeginDisabled(all);
-        if (ImGui::Button("重载当前子网格")) reload();
-        ImGui::EndDisabled();
-        if (all && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("请先选择要重载的子网格");
+        if (ImGui::Button("重载形态键")) reload();
+        const float gap = ImGui::GetStyle().ItemSpacing.x;
+        const float checkWidth = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("只显示非0").x;
         const float searchWidth = (std::min)(width * .37f, ImGui::GetFontSize() * 20);
-        ImGui::SameLine(0, (std::max)(ImGui::GetStyle().ItemSpacing.x, width - ImGui::GetItemRectSize().x - searchWidth));
+        if (width >= ImGui::GetItemRectSize().x + checkWidth + 2*gap + ImGui::GetFontSize()*5)
+            ImGui::SameLine(0, (std::max)(gap, width - ImGui::GetItemRectSize().x - checkWidth - gap - searchWidth));
+        if (ImGui::Checkbox("只显示非0", &onlyNonzero)) {
+            nonzeroRows.clear();
+            filterKeys();
+        }
+        ImGui::SameLine();
         ImGui::SetNextItemWidth(-1);
         if (ImGui::InputTextWithHint("##key-search", "搜索形态键", search, sizeof(search))) filterKeys();
         if (*notice && noticeHandle) { ImGui::PushStyleColor(ImGuiCol_Text, ui::Color(tone)); ImGui::TextWrapped("%s", notice); ImGui::PopStyleColor(); }
