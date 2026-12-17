@@ -13,36 +13,24 @@ struct Entry {
 };
 static_assert(sizeof(Entry) == 24);
 
-// Build 15539686. Scene information only selects a special policy.
-enum class Policy { master, ordinary, gallery, switching };
+// Build 15539686. The title stack entry owns the preview context across menus.
+enum class Policy { master, preview };
 struct Scene {
     Policy policy{};
-    Address area{}, top{}, gui{}, event{};
+    Address area{}, top{};
     unsigned depth{};
-    uint8_t state{};
     bool operator==(const Scene& b) const {
-        return policy == b.policy && area == b.area && top == b.top && gui == b.gui &&
-               event == b.event && depth == b.depth && state == b.state;
+        return policy == b.policy && area == b.area && top == b.top && depth == b.depth;
     }
 };
 template<class Read> Scene read_scene(Read read, Address base) {
     Scene s;
     Address table{};
-    unsigned mode{}, phase{};
     if (!read(base + 0x51c42b8, s.area) || !read(s.area, table) || table != base + 0x33f8078 ||
         !read(s.area + 0x803c, s.depth) || !s.depth || s.depth > 8 ||
         !read(s.area + 0x8048 + 8 * (s.depth - 1), s.top) ||
-        !read(s.top, table) || table != base + 0x2f108b0 || !read(s.top + 0x74, mode)) return {};
-    if (mode == 24 || mode == 21) return {Policy::switching};
-    if (mode != 8 || !read(s.top + 0x90, phase)) return {};
-    if (phase == 2) return {Policy::switching};
-    uint8_t done{}, gallery{};
-    if (phase != 1 || !read(s.top + 0xf0, s.gui) || !read(s.gui, table) || table != base + 0x3487740 ||
-        !read(s.gui + 12, s.state) || !(s.state & 0x0e) || !read(s.gui + 0x28f4, done)) return {};
-    if (done) return {Policy::switching};
-    if (!read(base + 0x500de70, s.event) || !read(s.event, table) || table != base + 0x33f4930 ||
-        !read(s.event + 0x4d3, gallery) || gallery > 1) return {};
-    s.policy = gallery ? Policy::gallery : Policy::ordinary;
+        !read(s.top, table) || table != base + 0x2f108b0) return {};
+    s.policy = Policy::preview;
     return s;
 }
 
@@ -94,7 +82,6 @@ struct Character {
 };
 inline Character select_target(const Scene& scene, const Players& players) {
     Character selected{};
-    if (scene.policy == Policy::switching) return {};
     for (unsigned i = 0; i < players.count; ++i) {
         const auto& e = players.entries[i];
         if (!e.registered()) continue;

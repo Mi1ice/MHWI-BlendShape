@@ -21,10 +21,10 @@ void refresh_equipment() {
     };
     const auto base_address = reinterpret_cast<Address>(GetModuleHandleW(nullptr));
     const auto scene = read_scene(read, base_address);
-    const bool preview = scene.policy != Policy::master;
+    const bool preview = scene.policy == Policy::preview;
     Players before{};
     Character target{};
-    if (scene.policy != Policy::switching && discover_players(read, base_address, preview, before))
+    if (discover_players(read, base_address, preview, before))
         target = select_target(scene, before);
     if (target.entry.player && !(target == current_character)) ++character_generation;
 
