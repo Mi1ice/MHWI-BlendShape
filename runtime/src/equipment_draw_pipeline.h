@@ -114,7 +114,7 @@ inline EquipmentDrawPass classify_equipment_pipeline(const D3D12_GRAPHICS_PIPELI
                    static_cast<ULONG>(vs.BytecodeLength), hash.data(), static_cast<ULONG>(hash.size())) < 0)
         return EquipmentDrawPass::none;
     ShaderFamily family;
-    const bool verified_forward = forward && writes && hash == demon_forward_vs;
+    const bool verified_forward = forward && writes && (hash == demon_forward_vs || hash == color_vs);
     if (verified_forward || (forward && hash == (writes ? face_color_vs : stocking_forward_vs))) {
         matched_family = ShaderFamily::equipment_vertices;
         if (require_verified_root) *require_verified_root = verified_forward;

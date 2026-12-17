@@ -12,6 +12,7 @@ constexpr Case standard_depth{"97f11785616394f89bf621f62058deaa5393fd962d43ba938
                               Pass::depth,Family::standard,true,0};
 constexpr Case standard_color{"819ee0d4a8c60f303639655a19a260881c1f4d932f66bb8d0c8d14817e31df7f",
                               Pass::color,Family::standard,false,6};
+constexpr Case standard_forward{standard_color.hash,Pass::forward,Family::equipment_vertices,true,3};
 constexpr Case face_forward{"73947563aa5781b5b0428fe99e012c74a84bd8e3e020979f5862c15d9971eab9",
                             Pass::forward,Family::equipment_vertices,true,3};
 constexpr Case stocking_forward{"426bcd8b408254a8abce7436f0ca9f26ca9be9efcf70785c76d1189adc47665d",

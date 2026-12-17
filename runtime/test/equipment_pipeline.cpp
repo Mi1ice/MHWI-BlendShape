@@ -31,6 +31,37 @@ int main(int argc, char** argv) {
     const bool include_forward=mode=="--forward" || mode=="--rootfix";
     const bool extended=include_forward || mode=="--slot12-pairs" || mode=="--accepted-b";
     const bool batch=extended || mode=="--batch" || mode=="--accepted-a";
+    // The standard VS also has its original Equal, no-write color route.
+    const auto standard_bytes=read_shader(argv[1],standard_forward.hash);
+    auto forward=descriptor(standard_forward,standard_bytes);
+    auto family=Family::standard;
+    bool strict_root=false;
+    if (mhwi::classify_equipment_pipeline(forward,family,&strict_root)!=Pass::forward ||
+        family!=Family::equipment_vertices || !strict_root) {
+        std::cerr<<"FAIL standard forward requires verified root\n";
+        return 1;
+    }
+    for (UINT rt=0; rt<=D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT; ++rt) {
+        forward.NumRenderTargets=rt;
+        check(forward,rt==3 ? Pass::forward : Pass::none,Family::equipment_vertices);
+    }
+    forward.NumRenderTargets=3;
+    for (auto format : {DXGI_FORMAT_D16_UNORM,DXGI_FORMAT_D32_FLOAT})
+    for (auto enabled : {FALSE,TRUE})
+    for (auto writes : {D3D12_DEPTH_WRITE_MASK_ZERO,D3D12_DEPTH_WRITE_MASK_ALL})
+    for (int compare=D3D12_COMPARISON_FUNC_NEVER; compare<=D3D12_COMPARISON_FUNC_ALWAYS; ++compare) {
+        forward.DSVFormat=format;
+        auto& depth=forward.DepthStencilState;
+        depth.DepthEnable=enabled;
+        depth.DepthWriteMask=writes;
+        depth.DepthFunc=static_cast<D3D12_COMPARISON_FUNC>(compare);
+        const bool valid=format==DXGI_FORMAT_D32_FLOAT && enabled;
+        const bool accepted_forward=valid && writes && compare==D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+        const bool color=valid && !writes && compare==D3D12_COMPARISON_FUNC_EQUAL;
+        check(forward,accepted_forward ? Pass::forward : color ? Pass::color : Pass::none,
+              accepted_forward ? Family::equipment_vertices : Family::standard);
+    }
+    std::cout<<"PASS standard forward strict root, RT and depth states, legacy color preserved\n";
     for (const auto& c : legacy) {
         auto bytes = read_shader(argv[1], c.hash);
         auto desc = descriptor(c,bytes);

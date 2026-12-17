@@ -107,6 +107,14 @@ void forward_draws(const fs::path& shaders, const fs::path& assets, const fs::pa
     native(good,Binding::foreign);
     native(good,Binding::predicated);
     std::cout<<"PASS invalid or unknown roots on either side, wrong position layout, foreign owner and existing predicate native\n";
+    {
+        const auto& standard=shader_fixture::standard_forward;
+        const auto tag=shader_pso(shaders,standard,offsets,true,InputCase::captured,RootCase::direct);
+        Commands cmd;
+        auto result=issue(cmd,targets[0],tag,.5f,true);
+        cmd.execute();
+        result.check(reference(0,.5f));
+    }
     for (const auto& legacy : {shader_fixture::face_forward,shader_fixture::stocking_forward}) {
         auto tag=shader_pso(shaders,legacy,offsets,false,InputCase::captured,RootCase::direct);
         Commands cmd;
