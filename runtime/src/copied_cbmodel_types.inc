@@ -37,6 +37,6 @@ struct Evidence {
     UINT64 handle{}, version{}, copy{}, recorded_at{}, owner_epoch{}, wear{}, frame_id{}, vb{};
     UINT indices{}, stride{}, part{UINT_MAX}, mesh{};
     INT base{};
-    bool confirmed{};
+    bool confirmed{}, previous_frame{};
 };
 }

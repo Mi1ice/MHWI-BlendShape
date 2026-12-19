@@ -41,14 +41,15 @@ void init(bool hardware, bool split) {
     assert(SUCCEEDED(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue))));
     q.Type = D3D12_COMMAND_LIST_TYPE_COPY;
     assert(SUCCEEDED(device->CreateCommandQueue(&q, IID_PPV_ARGS(&transfer))));
-    model_constants = buffer(4096, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    const UINT64 ring_size = split ? 1024 * 1024 : 4096;
+    model_constants = buffer(ring_size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
     assert(SUCCEEDED(model_constants->Map(0, nullptr, reinterpret_cast<void**>(&mapped))));
-    std::memset(mapped, 0, 4096);
+    std::memset(mapped, 0, ring_size);
     model_constants_bytes = mapped;
-    model_constants_size = 4096;
+    model_constants_size = ring_size;
     model_constants_base = model_constants->GetGPUVirtualAddress();
     if (split) {
-        dest = buffer(4096, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
+        dest = buffer(ring_size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON);
         copied::draw_base = dest->GetGPUVirtualAddress();
         assert(copied::device_hooks(device.Get()));
     }
@@ -115,14 +116,39 @@ void init(bool hardware, bool split) {
     desc.SampleDesc.Count = 1;
     assert(SUCCEEDED(device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&pso))));
 }
-void upload_owner(UINT64 owner, bool sync = true) {
+void descriptor_ranges() {
+    using namespace copied;
+    const Cpu src{0x10000}, dst{0x110000}, guard{0x210000};
+    const auto type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
+    // Use a synthetic descriptor spacing and restore the device stride.
+    const auto saved_stride = stride;
+    stride = 32;
+    view(guard.ptr) = {guard.ptr, draw_base, ++descriptor_id, 256};
+    const auto saved = view(guard.ptr).version;
+    for (UINT n : {8191u, 8192u, 8193u}) {
+        const auto tail = UINT64(n-1)*stride;
+        view(src.ptr+tail) = {src.ptr+tail, draw_base+256, ++descriptor_id, 256};
+        view(dst.ptr) = {dst.ptr, draw_base, ++descriptor_id, 256};
+        view(src.ptr) = {};
+        view(dst.ptr+tail) = {};
+        const Cpu ranges[] = {src, {src.ptr+tail}};
+        const UINT sizes[] = {n-1, 1};
+        propagate(1, &dst, &n, 2, ranges, sizes, type);
+        assert(!lookup(dst.ptr).version && lookup(dst.ptr+tail).address == draw_base+256);
+        assert(lookup(guard.ptr).version == saved);
+    }
+    stride = saved_stride;
+    std::cout << "PASS descriptor ranges" << std::endl;
+}
+void upload_owner(UINT64 owner, bool sync = true, bool large = false) {
     std::memcpy(mapped+256+160, &owner, 8);
     if (!copied::split) return;
     ComPtr<ID3D12CommandAllocator> a;
     ComPtr<List> l;
     assert(SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, IID_PPV_ARGS(&a))));
     assert(SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY, a.Get(), nullptr, IID_PPV_ARGS(&l))));
-    l->CopyBufferRegion(dest.Get(), 768, model_constants.Get(), 256, 256);
+    if (large) l->CopyBufferRegion(dest.Get(), 768, model_constants.Get(), 256, model_constants_size-768);
+    else l->CopyBufferRegion(dest.Get(), 768, model_constants.Get(), 256, 256);
     assert(SUCCEEDED(l->Close()));
     ID3D12CommandList* batch[]{l.Get()};
     transfer->ExecuteCommandLists(1, batch);
@@ -131,7 +157,12 @@ void upload_owner(UINT64 owner, bool sync = true) {
     assert(SUCCEEDED(transfer->Signal(done.Get(), 1)));
     if (sync) assert(SUCCEEDED(queue->Wait(done.Get(), 1)));
     assert(SUCCEEDED(done->SetEventOnCompletion(1, nullptr)));
-    assert(copied::latest(cbv.BufferLocation));
+    const auto* snapshot = copied::latest(cbv.BufferLocation);
+    assert(snapshot);
+    if (large) {
+        assert(snapshot->units.size() == 1 && snapshot->units.front().offset == 768);
+        std::memset(mapped+256+160, 0, 8); // Reuse after copy. The draw must use the snapshot.
+    }
 }
 Target prepare() {
     auto& m = models["body.mod3"];
@@ -164,7 +195,9 @@ void exercise(const Target& t, float weight, float expected, const char* mode = 
     assert(MHWI_GetEquipmentKeyWeight(handle, 0, 0, &readback) && readback == weight);
     next_frame();
     const std::string test = mode;
-    if (test != "late" && test != "missing") upload_owner(test == "owner" ? player+8 : player, test != "unsynced");
+    const bool late = test == "late" || test == "late_owner" || test == "late_unsynced";
+    if (!late && test != "missing")
+        upload_owner(test == "owner" ? player+8 : player, test != "unsynced", test == "large");
     Commands cmd;
     auto run = [&](Pass pass) {
         return record(cmd, t, pass, {expected}, false, false, true, [&](List* list) {
@@ -186,7 +219,8 @@ void exercise(const Target& t, float weight, float expected, const char* mode = 
     }
     if (test == "descriptor") device->CreateConstantBufferView(&cbv, cpu);
     if (test == "invalid_copy") {
-        copied::capture(transfer.Get(), {256, 768, model_constants_size, true});
+        std::unique_lock lock(state_mutex);
+        copied::capture(transfer.Get(), {256, 768, model_constants_size, true}, lock);
         assert(!copied::latest(cbv.BufferLocation));
     }
     if (test == "failed_read") {
@@ -194,12 +228,13 @@ void exercise(const Target& t, float weight, float expected, const char* mode = 
         auto* page = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_NOACCESS);
         assert(page);
         model_constants_bytes = static_cast<const unsigned char*>(page);
-        copied::capture(transfer.Get(), {256, 768, 256, true});
+        std::unique_lock lock(state_mutex);
+        copied::capture(transfer.Get(), {256, 768, 256, true}, lock);
         model_constants_bytes = mapped;
         assert(VirtualFree(page, 0, MEM_RELEASE));
         assert(!copied::latest(cbv.BufferLocation));
     }
-    if (test == "overwrite" || test == "late") upload_owner(player);
+    if (test == "overwrite" || late) upload_owner(test == "late_owner" ? player+8 : player, test != "late_unsynced");
     if (test == "stale_wear") ++catalogue.generation;
     if (test == "changed_character") ++character_generation;
     cmd.execute();
@@ -227,6 +262,7 @@ int main(int argc, char** argv) {
     exercise(t, 1, 0,"unpaired");
     exercise(t, 1, 0,"stale_wear");
     if (split) {
+        exercise(t, 1, 1, "large");
         exercise(t, 1, 0, "invalid_copy");
         exercise(t, 1, 0, "failed_read");
         exercise(t, 1, 0, "changed_character");
@@ -238,8 +274,14 @@ int main(int argc, char** argv) {
         exercise(t, 1, 0,"overwrite");
         copied::clear_history();
         exercise(t, .5f, .5f,"late");
+        // Keep the previous snapshot alive across frames at exactly the same b3.
+        exercise(t, .75f, .75f,"late");
+        exercise(t, 1, 0,"late_owner");
+        exercise(t, .25f, .25f,"late");
+        exercise(t, 1, 0,"late_unsynced");
     }
     exercise(t, 0, 0);
+    if (split) descriptor_ranges();
     for (auto& control : controls) control.list.Reset();
     for (auto& signal : copied::signals) signal.fence_ref.Reset();
     return 0;

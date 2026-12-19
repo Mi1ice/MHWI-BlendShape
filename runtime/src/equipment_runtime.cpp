@@ -738,6 +738,7 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
     lock.lock();
     using PairPositions = std::pair<std::size_t, std::size_t>;
     std::vector<Candidate> batch;
+    std::vector<copied::Copy> transfers;
     std::vector<mhwi::MeshUpload> uploads;
     std::optional<std::unordered_map<mhwi::VerifiedMeshStream*, bool>> matching_uploads;
     std::vector<PairPositions> pairs;
@@ -759,13 +760,16 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
                 state.submitted = true;
                 has_copy |= state.bad_transfer || !state.transfers.empty();
                 incomplete |= state.bad_transfer;
-                for (const auto& transfer : state.transfers) copied::capture(queue, transfer);
+                transfers.insert(transfers.end(), state.transfers.begin(), state.transfers.end());
             }
             incomplete |= state.incomplete_candidates;
             batch.insert(batch.end(),state.candidates.begin(),state.candidates.end());
             uploads.insert(uploads.end(),state.mesh_uploads.begin(),state.mesh_uploads.end());
         }
-        if (has_copy && incomplete) copied::clear_history();
+        if (has_copy) {
+            if (incomplete) copied::clear_history();
+            else for (const auto& transfer : transfers) copied::capture(queue, transfer, lock);
+        }
         if (has_copy && !batch.empty()) incomplete = true;
         if (!uploads.empty()) matching_uploads.emplace();
         for (const auto& copy : uploads) {

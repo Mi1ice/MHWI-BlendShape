@@ -14,9 +14,19 @@ bool current(const Evidence& t) {
     const auto& v = view(t.handle);
     return t.version && v.handle == t.handle && v.version == t.version;
 }
+// Hints only. Keep recently resolved draws separate so unrelated CBV creation
+// cannot evict them. A missed address must fall back, never read live upload data.
+struct Hints {
+    std::array<UINT64, 2 * weight_slots> addresses{};
+    size_t next{};
+    void add(UINT64 address) { addresses[next++ % addresses.size()] = address; }
+};
+Hints created, resolved; // descriptor_mutex and state_mutex, respectively
 void STDMETHODCALLTYPE cbv(Device* dev, const D3D12_CONSTANT_BUFFER_VIEW_DESC* desc, Cpu dst) {
     MakeCbv::original(dev)(dev, desc, dst);
     std::lock_guard lock(descriptor_mutex);
+    if (desc && desc->BufferLocation >= draw_base && desc->BufferLocation-draw_base < model_constants_size)
+        created.add(desc->BufferLocation);
     view(dst.ptr) = {dst.ptr, desc ? desc->BufferLocation : 0, ++descriptor_id, desc ? desc->SizeInBytes : 0};
 }
 void invalidate(Cpu dst) {
@@ -33,15 +43,20 @@ void STDMETHODCALLTYPE uav(Device* dev, Resource* res, Resource* count, const D3
 }
 void propagate(UINT nd, const Cpu* dst, const UINT* ds, UINT ns, const Cpu* src, const UINT* ss, HeapType type) {
     if (type != D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV || !dst || !src) return;
-    std::lock_guard lock(descriptor_mutex);
+    // Walk only the requested ranges. Bound each critical section, not the
+    // entire copy. A range boundary consumes no descriptor budget.
     UINT i = 0, j = 0, a = 0, b = 0;
-    for (UINT step = 0; i<nd && j<ns; ++step) {
-        if (step >= 8192) { std::fill_n(shadow.get(), capacity, View{}); break; }
-        if (a >= (ds ? ds[i] : 1u)) { ++i; a = 0; continue; }
-        if (b >= (ss ? ss[j] : 1u)) { ++j; b = 0; continue; }
-        auto s = src[j].ptr+UINT64(b++)*stride, d = dst[i].ptr+UINT64(a++)*stride;
-        const auto v = view(s);
-        view(d) = v.handle == s ? View{d, v.address, ++descriptor_id, v.size} : View{};
+    while (i < nd && j < ns) {
+        std::lock_guard lock(descriptor_mutex);
+        for (UINT k = 0; k < 256 && i < nd && j < ns; ) {
+            if (a == (ds ? ds[i] : 1u)) { ++i; a = 0; continue; }
+            if (b == (ss ? ss[j] : 1u)) { ++j; b = 0; continue; }
+            ++k;
+            const auto s = src[j].ptr+UINT64(b++)*stride, d = dst[i].ptr+UINT64(a++)*stride;
+            const auto v = view(s);
+            if (v.handle == s) view(d) = {d, v.address, ++descriptor_id, v.size};
+            else if (view(d).handle == d) view(d) = {};
+        }
     }
 }
 void STDMETHODCALLTYPE copies(Device* dev, UINT nd, const Cpu* dst, const UINT* ds, UINT ns, const Cpu* src, const UINT* ss, HeapType t) {
@@ -124,10 +139,11 @@ constexpr UINT64 owner_end = unit_offset + sizeof(UINT64);
 struct Snapshot {
     UINT64 id{}, dst{}, bytes{}, owner_epoch{}, frame_id{};
     Queue* producer{};
-    std::vector<UINT64> units;
+    struct Owner { UINT64 offset, unit; };
+    std::vector<Owner> units;
 };
 Snapshot history[8];
-std::vector<unsigned char> scratch;
+
 // Signal records the last submitted copy sequence. A matched queue Wait
 // proves ordering only through that sequence and only for this producer.
 struct Sync {
@@ -149,7 +165,7 @@ const Snapshot* latest(UINT64 b3) {
         return &x;
     return nullptr;
 }
-void capture(Queue* q, const Copy& c) {
+void capture(Queue* q, const Copy& c, std::unique_lock<std::mutex>& state_lock) {
     if (!c.valid || !model_constants_bytes || !c.bytes || c.src>model_constants_size || c.dst>model_constants_size ||
         c.bytes>model_constants_size-c.src || c.bytes>model_constants_size-c.dst || c.dst % cb_alignment ||
         c.bytes>64ull*1024*1024) {
@@ -159,18 +175,48 @@ void capture(Queue* q, const Copy& c) {
         x.id = 0;
     }
     if (c.bytes<owner_end) return;
-    const auto serial = ++sequence;
-    auto& x = history[serial%ARRAYSIZE(history)];
-    x.id = 0;
-    scratch.resize(c.bytes);
-    SIZE_T got{};
-    if (!ReadProcessMemory(GetCurrentProcess(), model_constants_bytes+c.src, scratch.data(), c.bytes, &got) || got != c.bytes) {
-        return;
+    // submission_mutex orders publication against other submits and signals.
+    // Keep the sequence unchanged while unlocked so concurrent recordings can
+    // match this upload as the next copy. No list references survive the unlock.
+    const auto epoch = character_generation, captured_frame = frame;
+    const auto* source = model_constants_bytes + c.src;
+    static_assert(4 * weight_slots >= 4096 / cb_alignment);
+    std::array<UINT64, 4 * weight_slots> offsets;
+    size_t count = 0;
+    const auto last = c.dst + c.bytes - owner_end;
+    if (c.bytes <= 4096) {
+        for (UINT64 delta = 0; delta <= c.bytes-owner_end; delta += cb_alignment) offsets[count++] = c.dst+delta;
+    } else {
+        const auto collect = [&](const Hints& hints) {
+            for (const auto address : hints.addresses) {
+                const auto offset = address-draw_base;
+                if (offset >= c.dst && offset <= last && offset % cb_alignment == 0) offsets[count++] = offset;
+            }
+        };
+        collect(resolved);
+        std::lock_guard lock(descriptor_mutex);
+        collect(created);
     }
-    x.units.resize(1+(c.bytes-owner_end) / cb_alignment);
-    for (size_t i = 0; i<x.units.size(); ++i) std::memcpy(&x.units[i], scratch.data() + cb_alignment*i + unit_offset, sizeof(UINT64));
-    x.dst = c.dst; x.bytes = c.bytes; x.producer = q; x.owner_epoch = character_generation; x.frame_id = frame;
-    x.id = serial;
+    auto& x = history[(sequence+1)%ARRAYSIZE(history)];
+    x.id = 0;
+    x.units.resize(count);
+    state_lock.unlock();
+    std::sort(offsets.begin(), offsets.begin()+count);
+    const auto end = std::unique(offsets.begin(), offsets.begin()+count);
+    size_t used = 0;
+    for (auto it = offsets.begin(); it != end; ++it) {
+        UINT64 unit{};
+        SIZE_T got{};
+        if (!ReadProcessMemory(GetCurrentProcess(), source+(*it-c.dst)+unit_offset, &unit, sizeof(unit), &got) ||
+            got != sizeof(unit)) { used = 0; break; }
+        x.units[used++] = {*it, unit};
+    }
+    state_lock.lock();
+    ++sequence;
+    if (!used || epoch != character_generation || captured_frame != frame) return;
+    x.units.resize(used);
+    x.dst = c.dst; x.bytes = c.bytes; x.producer = q; x.owner_epoch = epoch; x.frame_id = captured_frame;
+    x.id = sequence;
 }
 void record_copy(List* list, Resource* dst, UINT64 to, Resource* src, UINT64 from, UINT64 bytes) {
     if (!dst || dst->GetGPUVirtualAddress() != draw_base) return;
@@ -233,12 +279,15 @@ bool resolve(const ListState& state, UINT count, INT base, DrawTarget target, UI
     if (v.handle != t.handle || !v.version || v.size<owner_end || v.size % cb_alignment || v.size>65536 ||
         v.address % cb_alignment || v.address<draw_base || v.size>model_constants_size ||
         v.address-draw_base>model_constants_size-v.size) return false;
+    resolved.add(v.address);
     t.recorded_at = sequence;
     t.version = v.version; t.frame_id = frame; t.owner_epoch = character_generation;
     t.part = target.first; t.mesh = target.second; t.wear = wear;
     t.vb = state.vertex.BufferLocation; t.stride = state.vertex.StrideInBytes; t.indices = count; t.base = base;
-    if (auto* region = latest(v.address); region && frame >= region->frame_id && frame-region->frame_id <= 1)
+    if (auto* region = latest(v.address); region && frame >= region->frame_id && frame-region->frame_id <= 1) {
         t.copy = region->id;
+        t.previous_frame = frame != region->frame_id;
+    }
     address = v.address;
     t.confirmed = true;
     return true;
@@ -262,12 +311,19 @@ bool unit_at(Queue* q, const Candidate& a, const Candidate& b, UINT64& unit) {
     // When recording preceded the upload, only accept the very next observed
     // snapshot, already submitted and ordered before this graphics submission.
     const auto compatible = [&](const Evidence& t) {
-        return t.copy ? batch->id == t.copy : batch->frame_id == frame && batch->id == t.recorded_at+1;
+        if (t.copy == batch->id) return true;
+        // A previous-frame binding may be refreshed once. A same-frame
+        // overwrite, skipped serial or unordered refresh remains ambiguous.
+        return (!t.copy || t.previous_frame) && batch->frame_id == frame && batch->id == t.recorded_at+1;
     };
     if (!compatible(x) || !compatible(y) || batch->owner_epoch != character_generation ||
         frame<batch->frame_id || frame-batch->frame_id>1) return false;
     if (!ordered(*batch, q)) return false;
-    unit = batch->units[(b3-draw_base-batch->dst) / cb_alignment];
+    const auto offset = b3-draw_base;
+    const auto it = std::lower_bound(batch->units.begin(), batch->units.end(), offset,
+        [](const Snapshot::Owner& owner, UINT64 key) { return owner.offset < key; });
+    if (it == batch->units.end() || it->offset != offset) return false;
+    unit = it->unit;
     return true;
 }
 
