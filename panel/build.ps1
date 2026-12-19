@@ -45,4 +45,8 @@ try {
                                 '/Feconfiguration-test.exe','/link','ole32.lib'))
     & "$out/configuration-test.exe" "$out/config-$([guid]::NewGuid())"
     if ($LASTEXITCODE) { throw "Panel configuration regression exited with $LASTEXITCODE" }
+    Invoke-Compiler @('/nologo','/utf-8','/std:c++latest','/O2','/EHsc','/MT','/W4','/WX','/DNOMINMAX',
+                      "$PSScriptRoot/test/input_release.cpp",'/Feinput-release-test.exe','/link','user32.lib')
+    & "$out/input-release-test.exe"
+    if ($LASTEXITCODE) { throw "Panel input regression exited with $LASTEXITCODE" }
 } finally { Pop-Location }

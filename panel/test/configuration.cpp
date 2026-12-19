@@ -18,7 +18,8 @@ const File body{MHWI_BODY, "pl/m_equip/c/body/mod/model.mod3"};
 const Key left{0, "眨眼"}, right{2, "眨眼"}, missingKey{5, "missing"}, other{0, "Other"};
 const Equipment sample{{{left, .23456789f}, {right, 0.f}, {missingKey, .9f}},
     {{left, Rule::BlinkLeft}, {right, Rule::BlinkRight}, {other, Rule::LipOpen}}, true};
-constexpr auto ok = [] { return Error::None; };
+// Pass fixed responses as function pointers so MSVC tests the runtime branch (/W4 C4127).
+constexpr auto ok = +[] { return Error::None; };
 
 fs::path path(const Files& files, const File& file) {
     return files.game / "nativePC" / (file == preferences ? fs::path("plugins/MHWI-BlendShape-Panel.json")
@@ -265,7 +266,7 @@ void capacity(const fs::path& root) {
     const auto before = get(path(c.disk, a));
     auto change = sample;
     change.hideFaceHair = false;
-    CHECK(c.config.edit(c.head().id, change, [] { return Error::Rejected; }) == Error::Rejected);
+    CHECK(c.config.edit(c.head().id, change, +[] { return Error::Rejected; }) == Error::Rejected);
     CHECK(c.config.unsaved().empty() && c.head().value.equipment == sample);
     for (unsigned i = 0; i < maxPending; ++i) {
         c.wear({MHWI_HEAD, "pl/f_equip/" + std::to_string(i) + "/helm/mod/x.mod3"}, i + 3, i + 4);
@@ -273,7 +274,7 @@ void capacity(const fs::path& root) {
         CHECK(c.edit(sample) == Error::None && c.config.dirtyCount() == 1);
     }
     const auto previous = c.config.unsaved().at(c.head().id.file);
-    CHECK(c.config.edit(c.head().id, change, [] { return Error::Stale; }) == Error::Stale);
+    CHECK(c.config.edit(c.head().id, change, +[] { return Error::Stale; }) == Error::Stale);
     CHECK(c.config.unsaved().at(c.head().id.file).version == previous.version);
     auto merged = sample;
     merged.manual[left] = merged.manual[right] = .75f;

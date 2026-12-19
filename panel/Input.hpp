@@ -24,7 +24,9 @@ struct Input {
     void (*onVisibility)(bool){};
     ImGuiContext* context=nullptr;
     std::atomic<HWND> window=nullptr;std::atomic<WNDPROC> previous=nullptr;
-    std::atomic_bool visible=false,available=false,queueReady=false,releaseKeys=false,releaseMouse=false,textInput=false;
+    std::atomic_bool visible=false,available=false,queueReady=false,textInput=false;
+    KeyRelease releaseKeys;
+    std::atomic_uint64_t mouseReleaseUntil=0;
     std::atomic_uint64_t toggles=0,blockedMessages=0,blockedPolls=0,hotkeyMessages=0;
     std::atomic_uint lastHotkeyModifiers=0;
     std::atomic_bool closePressed=false,escapePressed=false;
@@ -131,24 +133,37 @@ struct Input {
         if(const auto token=dragHandoff.Ready(renderedLeft.load(),waiting!=0))
             if(!PostMessageW(window,message,5,static_cast<LPARAM>(*token)))dragHandoff.PostFailed(*token);
     }
-    bool Neutral(bool mouse)const{
-        for(int key=1;key<256;key++){
-            const bool button=key==VK_LBUTTON||key==VK_RBUTTON||key==VK_MBUTTON||key==VK_XBUTTON1||key==VK_XBUTTON2;
-            if(button==mouse&&(Physical(key)&0x8000))return false;
-        }return true;
-    }
-    bool BlockPoll(bool mouse){
+    bool BlockMouse(){
         if(internal||GetForegroundWindow()!=window)return false;
         if(Capturing())return true;
-        auto& barrier=mouse?releaseMouse:releaseKeys;
-        if(!barrier.load())return false;
-        if(Neutral(mouse)){barrier=false;return false;}return true;
+        auto deadline=mouseReleaseUntil.load();
+        if(!deadline||GetTickCount64()>=deadline)return false;
+        if(PhysicalMouse())return true;
+        mouseReleaseUntil.compare_exchange_strong(deadline,0);
+        return false;
     }
-    void Visibility(bool shown){
+    bool BlockKey(int key,SHORT value){
+        if(MouseKey(static_cast<UINT>(key)))return BlockMouse();
+        if(internal||GetForegroundWindow()!=window)return false;
+        return Capturing()||releaseKeys.Block(static_cast<UINT>(key),(value&0x8000)!=0,GetTickCount64());
+    }
+    void FilterKeyboard(PBYTE data,bool direct){
+        if(internal||GetForegroundWindow()!=window)return;
+        if(Capturing()){std::memset(data,0,256);blockedPolls++;return;}
+        if(releaseKeys.FilterState(data,GetTickCount64(),[direct](UINT i){return direct?ScanKey(i):i;}))blockedPolls++;
+    }
+    void Visibility(bool shown,bool lostFocus=false){
         OwnCalls own;
         shown=shown&&available.load()&&queueReady.load()&&GetForegroundWindow()==window;
-        {std::scoped_lock lock(gui);if(shown==visible.load())return;
-            if(!shown){releaseKeys=true;releaseMouse=true;}
+        {std::scoped_lock lock(gui);
+            // Focus can be lost after the panel has already closed.
+            if(shown||lostFocus){releaseKeys.Clear();mouseReleaseUntil=0;}
+            if(shown==visible.load())return;
+            if(!shown&&!lostFocus&&GetForegroundWindow()==window){
+                const auto now=GetTickCount64();
+                releaseKeys.Begin(now,[this](UINT key){return (Physical(static_cast<int>(key))&0x8000)!=0;});
+                mouseReleaseUntil=PhysicalMouse()?now+KeyRelease::timeoutMs:0;
+            }
             closePressed=false;escapePressed=false;visible=shown;
             if(onVisibility)onVisibility(shown);
             if(context){ImGui::SetCurrentContext(context);ImGui::GetIO().ClearInputKeys();ImGui::GetIO().ClearEventsQueue();}}
@@ -207,9 +222,9 @@ struct Input {
             if((m==WM_KEYDOWN||m==WM_SYSKEYDOWN)&&!(b&(1ll<<30)))self.escapePressed=true;
             return 0; // Do not let ImGui revert a slider or the game open its menu.
         }
-        if(m==WM_KILLFOCUS||m==WM_CANCELMODE||(m==WM_SIZE&&a==SIZE_MINIMIZED)){
+        if(LostInputFocus(m,a)||m==WM_CANCELMODE){
             trace.Phase(InputPhase::Visibility);
-            self.Visibility(false);if(m!=WM_CANCELMODE&&self.hotkeyRegistered.exchange(false))UnregisterHotKey(w,hotkeyId);
+            self.Visibility(false,LostInputFocus(m,a));if(m!=WM_CANCELMODE&&self.hotkeyRegistered.exchange(false))UnregisterHotKey(w,hotkeyId);
         }
         bool resetMouse=false;
         if(self.Capturing()){
@@ -244,18 +259,25 @@ struct Input {
             if(m==WM_SETCURSOR){self.NativeCursor();return TRUE;}
             return 0;
         }
-        if((keyboard&&self.BlockPoll(false))||(mouse&&self.BlockPoll(true)))return 0;
+        if(mouse&&self.BlockMouse())return 0;
+        if(keyboard&&!internal&&GetForegroundWindow()==w&&self.releaseKeys.Active(GetTickCount64())){
+            const bool character=m==WM_CHAR||m==WM_SYSCHAR||m==WM_UNICHAR;
+            const UINT key=MessageKeyCode(static_cast<UINT>(a),b,character);
+            const bool up=m==WM_KEYUP||m==WM_SYSKEYUP;
+            // A fresh down also proves the original press ended between polls.
+            if(self.releaseKeys.Block(key,!up&&(character||(b&(1ll<<30))),GetTickCount64()))return 0;
+        }
         if(m==WM_INPUTLANGCHANGE&&self.Capturing()){OwnCalls own;return DefWindowProcW(w,m,a,b);}
         if(m==WM_NCDESTROY){self.Visibility(false);self.RestoreIme();if(self.panelIme){ImmDestroyContext(self.panelIme);self.panelIme=nullptr;}if(self.hotkeyRegistered.exchange(false))UnregisterHotKey(w,hotkeyId);trace.Phase(InputPhase::Host);const auto result=CallWindowProcW(self.previous,w,m,a,b);self.window=nullptr;return result;}
         trace.Phase(InputPhase::Host);
         return CallWindowProcW(self.previous,w,m,a,b);
     }
     static SHORT WINAPI AsyncKey(int key){auto& s=*instance;const auto value=s.hooks[Async].original<decltype(&GetAsyncKeyState)>()(key);
-        if(s.BlockPoll(key>=1&&key<=6)){s.blockedPolls++;return 0;}return value;}
+        if(s.BlockKey(key,value)){s.blockedPolls++;return 0;}return value;}
     static SHORT WINAPI KeyState(int key){auto& s=*instance;const auto value=s.hooks[Key].original<decltype(&GetKeyState)>()(key);
-        if(s.BlockPoll(key>=1&&key<=6)){s.blockedPolls++;return 0;}return value;}
+        if(s.BlockKey(key,value)){s.blockedPolls++;return 0;}return value;}
     static BOOL WINAPI KeyboardStateFn(PBYTE bytes){auto& s=*instance;const auto result=s.hooks[Keyboard].original<decltype(&GetKeyboardState)>()(bytes);
-        if(result&&bytes&&s.BlockPoll(false)){std::memset(bytes,0,256);s.blockedPolls++;}return result;}
+        if(result&&bytes)s.FilterKeyboard(bytes,false);return result;}
     static BOOL WINAPI WarpCursor(int x,int y){auto& s=*instance;if(!internal&&s.Capturing())return TRUE;return s.hooks[Warp].original<decltype(&SetCursorPos)>()(x,y);}
     static BOOL WINAPI ClipMouse(const RECT* rect){auto& s=*instance;
         if(!internal&&s.Capturing()){std::scoped_lock lock(s.cursorState);if(rect)s.clip=*rect;s.clipNull=rect==nullptr;return TRUE;}
@@ -271,14 +293,25 @@ struct Input {
     static HRESULT ReadDevice(Input& s,unsigned hook,IDirectInputDevice8W* device,DWORD bytes,LPVOID data){
         const auto result=s.hooks[hook].original<DeviceState>()(device,bytes,data);
         const bool keyboard=bytes==256,mouse=bytes==sizeof(DIMOUSESTATE)||bytes==sizeof(DIMOUSESTATE2);
-        if(SUCCEEDED(result)&&data&&(keyboard||mouse)&&s.BlockPoll(mouse)){std::memset(data,0,bytes);s.blockedPolls++;}return result;
+        if(SUCCEEDED(result)&&data){
+            if(keyboard)s.FilterKeyboard(static_cast<PBYTE>(data),true);
+            else if(mouse&&s.BlockMouse()){std::memset(data,0,bytes);s.blockedPolls++;}
+        }return result;
     }
     static HRESULT ReadData(Input& s,unsigned hook,IDirectInputDevice8W* device,DWORD bytes,LPDIDEVICEOBJECTDATA data,LPDWORD count,DWORD flags){
+        const DWORD capacity=count?*count:0;
         const auto result=s.hooks[hook].original<DeviceData>()(device,bytes,data,count,flags);
-        if(SUCCEEDED(result)&&count&&!internal&&(s.Capturing()||s.releaseKeys.load()||s.releaseMouse.load())){
+        const auto now=GetTickCount64();
+        if(SUCCEEDED(result)&&count&&!internal&&GetForegroundWindow()==s.window&&
+            (s.Capturing()||s.releaseKeys.Active(now)||now<s.mouseReleaseUntil.load())){
             DIDEVCAPS caps{};caps.dwSize=sizeof(caps);
             if(SUCCEEDED(device->GetCapabilities(&caps))){const auto type=GET_DIDEVICE_TYPE(caps.dwDevType);
-                if((type==DI8DEVTYPE_KEYBOARD&&s.BlockPoll(false))||(type==DI8DEVTYPE_MOUSE&&s.BlockPoll(true))){*count=0;s.blockedPolls++;}}
+                if((type==DI8DEVTYPE_KEYBOARD&&s.Capturing())||(type==DI8DEVTYPE_MOUSE&&s.BlockMouse())){*count=0;s.blockedPolls++;}
+                else if(type==DI8DEVTYPE_KEYBOARD&&data&&*count<=capacity&&*count!=INFINITE&&
+                        (bytes==sizeof(DIDEVICEOBJECTDATA)||bytes==sizeof(DIDEVICEOBJECTDATA_DX3))){
+                    const DWORD kept=s.releaseKeys.FilterData(data,bytes,*count,now,(flags&DIGDD_PEEK)!=0);
+                    if(kept!=*count){*count=kept;s.blockedPolls++;}
+                }}
         }return result;
     }
     static HRESULT STDMETHODCALLTYPE KeyboardRead(IDirectInputDevice8W* d,DWORD n,LPVOID p){return ReadDevice(*instance,KeyboardState,d,n,p);}
@@ -287,10 +320,19 @@ struct Input {
     static HRESULT STDMETHODCALLTYPE MouseReadData(IDirectInputDevice8W* d,DWORD n,LPDIDEVICEOBJECTDATA p,LPDWORD c,DWORD f){return ReadData(*instance,MouseData,d,n,p,c,f);}
     static UINT WINAPI Raw(HRAWINPUT input,UINT command,LPVOID data,PUINT bytes,UINT header){auto& s=*instance;
         const auto result=s.hooks[RawData].original<decltype(&GetRawInputData)>()(input,command,data,bytes,header);
-        if(result!=UINT(-1)&&data&&command==RID_INPUT&&(s.Capturing()||s.releaseKeys.load())){
+        const auto now=GetTickCount64();
+        if(result!=UINT(-1)&&result>=sizeof(RAWINPUTHEADER)&&data&&command==RID_INPUT&&
+           (s.Capturing()||s.releaseKeys.Active(now))){
             const auto raw=static_cast<RAWINPUT*>(data);
-            if((raw->header.dwType==RIM_TYPEKEYBOARD&&(s.Capturing()||s.BlockPoll(false)))||
-               (raw->header.dwType==RIM_TYPEMOUSE&&s.Capturing())){std::memset(data,0,result);*bytes=0;s.blockedPolls++;return 0;}
+            bool block=raw->header.dwType==RIM_TYPEMOUSE&&s.Capturing();
+            if(raw->header.dwType==RIM_TYPEKEYBOARD&&result>=offsetof(RAWINPUT,data)+sizeof(RAWKEYBOARD)){
+                const auto& key=raw->data.keyboard;
+                const auto scan=UINT(key.MakeCode)|((key.Flags&RI_KEY_E0)?0x80u:0u);
+                const UINT vk=key.VKey==VK_CONTROL||key.VKey==VK_SHIFT||key.VKey==VK_MENU?ScanKey(scan):key.VKey;
+                block=s.Capturing()||(!internal&&GetForegroundWindow()==s.window&&
+                    s.releaseKeys.Block(vk,(key.Flags&RI_KEY_BREAK)==0,now));
+            }
+            if(block){std::memset(data,0,result);*bytes=0;s.blockedPolls++;return 0;}
         }return result;
     }
     bool Install(){

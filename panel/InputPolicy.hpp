@@ -6,6 +6,8 @@
 #include <atomic>
 #include <cstdint>
 #include <array>
+#include <bitset>
+#include <cstring>
 
 namespace morphgui {
 inline bool ToggleKey(UINT key,bool repeated,bool textInput,unsigned modifiers){return key==VK_DELETE&&!repeated&&!textInput&&modifiers==0;}
@@ -16,6 +18,121 @@ inline bool ImeMessage(UINT message){
 }
 inline bool PanelMouseNotice(UINT message){return message==WM_MOUSELEAVE||message==WM_NCMOUSELEAVE||message==WM_CAPTURECHANGED;}
 inline constexpr std::array<int,5> MouseVirtualKeys={VK_LBUTTON,VK_RBUTTON,VK_MBUTTON,VK_XBUTTON1,VK_XBUTTON2};
+inline bool MouseKey(UINT key) {
+    return key==VK_LBUTTON || key==VK_RBUTTON || key==VK_MBUTTON || key==VK_XBUTTON1 || key==VK_XBUTTON2;
+}
+// DirectInput keyboard offsets use the high bit for extended scan codes.
+inline UINT ScanKey(UINT scan) {
+    if (!scan || scan>255) return 0;
+    if (scan==0xc5) return VK_PAUSE;
+    if (scan==0x45) return VK_NUMLOCK;
+    return MapVirtualKeyW((scan&0x7f) | ((scan&0x80)?0xe000u:0u),MAPVK_VSC_TO_VK_EX);
+}
+inline UINT MessageKeyCode(UINT key,LPARAM flags,bool character) {
+    if (!character && key!=VK_CONTROL && key!=VK_MENU && key!=VK_SHIFT) return key;
+    const auto scan=static_cast<UINT>((flags>>16)&0x7f) | ((flags&(1ll<<24))?0x80u:0u);
+    const auto mapped=ScanKey(scan);
+    return mapped || character ? mapped : key;
+}
+inline bool LostInputFocus(UINT msg,WPARAM value) {
+    return msg==WM_KILLFOCUS || (msg==WM_ACTIVATE && LOWORD(value)==WA_INACTIVE) ||
+           (msg==WM_ACTIVATEAPP && !value) || (msg==WM_SIZE && value==SIZE_MINIMIZED) || msg==WM_NCDESTROY;
+}
+// Snapshot only the keys down at close. Polls can retire a key, never add one
+// or extend its deadline. The hot path needs no lock after the handoff.
+class KeyRelease {
+    std::atomic_uint64_t until{0};
+    std::mutex mutex;
+    using Keys=std::bitset<256>;
+    Keys held;
+    static bool Filter(Keys& keys,UINT key,bool down) {
+        if (!key || key>=255 || !keys[key]) return false;
+        if (down) return true;
+        keys.reset(key);
+        // Windows exposes both generic and left/right modifier virtual keys.
+        if (key>=VK_LSHIFT && key<=VK_RMENU) {
+            if (!keys[key^1u]) keys.reset(VK_SHIFT+(key-VK_LSHIFT)/2);
+        } else if (key>=VK_SHIFT && key<=VK_MENU) {
+            const UINT left=VK_LSHIFT+2*(key-VK_SHIFT);
+            keys.reset(left);
+            keys.reset(left+1);
+        }
+        return false;
+    }
+public:
+    static constexpr uint64_t timeoutMs=500;
+    template<class Down> void Begin(uint64_t now,Down down) {
+        Keys keys;
+        for (UINT key=1;key<255;key++) if (!MouseKey(key) && down(key)) keys.set(key);
+        std::scoped_lock lock(mutex);
+        held=keys;
+        until=held.any()?now+timeoutMs:0;
+    }
+    void Clear() {
+        std::scoped_lock lock(mutex);
+        held.reset();
+        until=0;
+    }
+    bool Active(uint64_t now) const { return now<until.load(); }
+    bool Block(UINT key,bool down,uint64_t now) {
+        if (!key || key>=255 || !Active(now)) return false;
+        std::scoped_lock lock(mutex);
+        if (!Active(now)) return false;
+        if (Filter(held,key,down)) return true;
+        if (held.none()) until=0;
+        return false;
+    }
+    template<class ToKey> bool FilterState(BYTE* data,uint64_t now,ToKey toKey) {
+        if (!Active(now)) return false;
+        // Multiple scan codes (e.g. main and keypad Enter) can share a VK.
+        Keys observed,pressed;
+        std::array<UINT,256> mapped{};
+        for (UINT i=1;i<256;i++) {
+            const UINT key=toKey(i);
+            if (!key || key>=255) continue;
+            mapped[i]=key;
+            observed.set(key);
+            if (data[i]&0x80) pressed.set(key);
+        }
+        std::scoped_lock lock(mutex);
+        if (!Active(now)) return false;
+        const auto released=held & observed & ~pressed;
+        for (UINT key=1;key<255;key++) if (released[key]) Filter(held,key,false);
+        if (held.none()) until=0;
+        bool changed=false;
+        for (UINT i=1;i<256;i++) {
+            if ((data[i]&0x80) && held[mapped[i]]) {
+                data[i]&=0x7f;
+                changed=true;
+            }
+        }
+        return changed;
+    }
+    // DirectInput supports both DX3 and current record sizes. Keep the full
+    // stride and order of all unrelated events, including application data.
+    DWORD FilterData(void* events,DWORD stride,DWORD count,uint64_t now,bool peek) {
+        if (!events || stride<2*sizeof(DWORD) || !Active(now)) return count;
+        auto* data=static_cast<BYTE*>(events);
+        std::scoped_lock lock(mutex);
+        if (!Active(now)) return count;
+        auto pending=held;
+        DWORD kept=0;
+        for (DWORD i=0;i<count;i++) {
+            auto* src=data+size_t(i)*stride;
+            DWORD fields[2]{};
+            std::memcpy(fields,src,sizeof(fields));
+            const bool down=(fields[1]&0x80)!=0;
+            if (Filter(pending,ScanKey(fields[0]),down)) continue;
+            if (i!=kept) std::memmove(data+size_t(kept)*stride,src,stride);
+            ++kept;
+        }
+        if (!peek) {
+            held=pending;
+            if (held.none()) until=0;
+        }
+        return kept;
+    }
+};
 struct MouseButtonMessage {int button=-1;bool down=false;};
 inline MouseButtonMessage MouseButton(UINT message,WPARAM value){
     switch(message){
