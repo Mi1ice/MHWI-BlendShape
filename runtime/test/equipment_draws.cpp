@@ -317,7 +317,7 @@ void batch(const std::vector<Target>& targets,const std::vector<std::vector<floa
 #include "equipment_shader_draws.inc"
 #include "equipment_forward_draws.inc"
 
-#if !defined(MHWI_DRAW_ALLOCATION_TEST) && !defined(MHWI_HOOK_READINESS_TEST)
+#if !defined(MHWI_DRAW_ALLOCATION_TEST) && !defined(MHWI_HOOK_READINESS_TEST) && !defined(MHWI_CBMODEL_DRAW_TEST)
 int main(int argc,char** argv) {
     using namespace fixture;
     if (argc==6 && std::string_view(argv[1])=="--forward-draws") {

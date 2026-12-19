@@ -35,7 +35,6 @@ HMODULE plugin = nullptr;
 std::mutex hooks_mutex;
 std::mutex state_mutex;
 std::mutex submission_mutex;
-bool saw_draw = false;
 
 bool replace(void** slot, void* next) {
     DWORD protection;
@@ -106,8 +105,8 @@ UINT64 model_constants_size{};
 const unsigned char* model_constants_bytes{};
 template<class T> bool read_value(std::uintptr_t address, T& value);
 
+constexpr size_t unit_offset = 160; // CBModel.iUnitAddress (uint2)
 bool draw_belongs_to(D3D12_GPU_VIRTUAL_ADDRESS b3, std::uintptr_t owner) {
-    constexpr size_t unit_offset = 160; // CBModel.iUnitAddress (uint2)
     if (!owner || !model_constants_bytes || b3 < model_constants_base ||
         b3 % D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT) return false;
     const auto offset = b3 - model_constants_base;
@@ -141,19 +140,15 @@ struct WeightPair {
     std::vector<float> record_weights{};
     uint64_t sampled_frame{};
     mhwi::MeshBinding vertex_source{};
-    float sampled_weight(size_t key) const {
-        return key < record_weights.size() ? record_weights[key] : 0.f;
-    }
 };
 
+#include "copied_cbmodel_types.inc"
 struct Candidate {
     mhwi::EquipmentDrawPass pass;
     PairKey key;
-    mhwi::B1Binding b1;
     std::shared_ptr<WeightPair> weight;
-    UINT64 recording;
-    bool applied = false;
     std::array<mhwi::MeshBinding, 2> mesh;
+    copied::Evidence evidence{};
 };
 
 constexpr unsigned weight_slots = 128;
@@ -280,6 +275,9 @@ std::shared_ptr<WeightPair> record_weight(const PairKey& key, mhwi::EquipmentDra
 }
 
 struct ListState {
+    copied::Recording trace{};
+    std::vector<copied::Copy> transfers;
+    bool bad_transfer{}, submitted{};
     Pipeline* pipeline = nullptr;
     Root* root = nullptr;
     // VS b3 is the direct CBV at parameter 21 in the sampled MHWI root signature.
@@ -287,7 +285,6 @@ struct ListState {
     D3D12_GPU_VIRTUAL_ADDRESS parameter12 = 0; // VS b3 in the leg depth root signature.
     D3D12_GPU_VIRTUAL_ADDRESS parameter5 = 0; // VS b3 in the leather depth root signature.
     std::optional<UINT> model_parameter;
-    unsigned cbv_writes = 0;
     bool has_reset = false;
     UINT64 recording = 0;
     Queue* last_queue = nullptr;
@@ -296,15 +293,11 @@ struct ListState {
     D3D12_INDEX_BUFFER_VIEW index{};
     D3D12_VERTEX_BUFFER_VIEW vertex{};
     std::vector<mhwi::MeshUpload> mesh_uploads;
-    mhwi::VertexB1 b1;
     std::vector<Candidate> candidates;
     bool incomplete_candidates = false;
 };
 std::unordered_map<ID3D12CommandList*, ListState> lists;
 std::unordered_map<D3D12_GPU_VIRTUAL_ADDRESS, std::weak_ptr<mhwi::VerifiedMeshStream>> mesh_resources;
-unsigned frame_candidates = 0;
-unsigned frame_pairs = 0;
-UINT64 submission_id = 0;
 UINT64 recordings = 0;
 IDXGISwapChain* observed_chain = nullptr;
 
@@ -317,8 +310,11 @@ using CopyBuffer = Method<15, void, List, ID3D12Resource*, UINT64, ID3D12Resourc
 using CopyResource = Method<17, void, List, ID3D12Resource*, ID3D12Resource*>;
 using SetVertices = Method<44, void, List, UINT, UINT, const D3D12_VERTEX_BUFFER_VIEW*>;
 
+#include "copied_cbmodel.inc"
 void remember_mesh_upload(List* list, ID3D12Resource* destination, UINT64 destination_offset,
                           ID3D12Resource* source, UINT64 source_offset, UINT64 bytes) {
+    if (copied::split)
+        copied::record_copy(list, destination, destination_offset, source, source_offset, bytes);
     if (!destination || !mhwi::is_mesh_buffer(destination->GetDesc())) return;
     std::lock_guard lock(state_mutex);
     const auto resource = mesh_resources.find(destination->GetGPUVirtualAddress());
@@ -370,7 +366,6 @@ void reset_state(List* list, Pipeline* pipeline) {
     state.recording = ++recordings;
     state.pipeline = pipeline;
     state.has_reset = true;
-    state.b1.reset();
 }
 
 HRESULT STDMETHODCALLTYPE reset(List* list, ID3D12CommandAllocator* allocator, Pipeline* pipeline) {
@@ -401,6 +396,8 @@ void STDMETHODCALLTYPE clear(List* list, Pipeline* pipeline) {
     auto& state = lists[list];
     const bool incomplete = state.incomplete_candidates;
     auto candidates = std::move(state.candidates);
+    auto transfers = std::move(state.transfers);
+    const auto bad_transfer = state.bad_transfer;
     auto mesh_uploads = std::move(state.mesh_uploads);
     const auto recording = state.recording;
     const auto queue = state.last_queue;
@@ -409,10 +406,11 @@ void STDMETHODCALLTYPE clear(List* list, Pipeline* pipeline) {
     state.last_queue = queue;
     state.incomplete_candidates = incomplete;
     state.candidates = std::move(candidates);
+    state.transfers = std::move(transfers);
+    state.bad_transfer = bad_transfer;
     state.mesh_uploads = std::move(mesh_uploads);
     state.pipeline = pipeline;
     state.has_reset = true;
-    state.b1.reset();
 }
 
 void STDMETHODCALLTYPE set_pipeline(List* list, Pipeline* pipeline) {
@@ -437,13 +435,19 @@ void STDMETHODCALLTYPE set_root(List* list, Root* root) {
     std::lock_guard lock(state_mutex);
     auto& state = lists[list];
     if (state.root != root) {
+        state.trace.table = 0;
         state.root = root;
         state.parameter21 = 0;
         state.parameter12 = 0;
         state.parameter5 = 0;
-        state.cbv_writes = 0;
     }
-    state.b1.set_signature(reinterpret_cast<std::uintptr_t>(root), metadata<UINT>(root, root_tag));
+    if (copied::split) {
+        const auto layout = metadata<copied::TableLayout>(root, copied::layout_tag);
+        const auto next = layout.value_or(copied::TableLayout{UINT_MAX, 0});
+        if (state.trace.layout.slot != next.slot || state.trace.layout.index != next.index) state.trace.table = 0;
+        state.trace.layout = next;
+        state.trace.confirmed = layout.has_value() && next.slot != UINT_MAX;
+    }
     state.model_parameter = model_parameter(root, true);
 }
 
@@ -451,11 +455,9 @@ void STDMETHODCALLTYPE set_cbv(List* list, UINT parameter, D3D12_GPU_VIRTUAL_ADD
     SetCbv::original(list)(list, parameter, address);
     std::lock_guard lock(state_mutex);
     auto& state = lists[list];
-    ++state.cbv_writes;
     if (parameter == 21) state.parameter21 = address;
     if (parameter == 12) state.parameter12 = address;
     if (parameter == 5) state.parameter5 = address;
-    state.b1.set_cbv(parameter, address);
 }
 
 void lose_history(List* list, bool keep_recording_state) {
@@ -463,14 +465,21 @@ void lose_history(List* list, bool keep_recording_state) {
     auto& state = lists[list];
     const bool incomplete = state.incomplete_candidates;
     auto candidates = std::move(state.candidates);
+    auto transfers = std::move(state.transfers);
+    const auto bad_transfer = state.bad_transfer;
     auto mesh_uploads = std::move(state.mesh_uploads);
     const auto recording = state.recording;
     const auto queue = state.last_queue;
     const bool has_reset = keep_recording_state && state.has_reset;
     const bool predicated = keep_recording_state && state.predicated;
     // ExecuteIndirect can change CBV arguments, but cannot bind a root signature.
+    const auto old_root = state.root;
+    const auto old_trace = state.trace;
     const auto model_parameter = keep_recording_state ? state.model_parameter : std::nullopt;
     state = {};
+    if (copied::split && keep_recording_state) {
+        state.root = old_root; state.trace = old_trace; state.trace.table = 0;
+    }
     state.model_parameter = model_parameter;
     state.recording = recording;
     state.last_queue = queue;
@@ -478,6 +487,8 @@ void lose_history(List* list, bool keep_recording_state) {
     state.predicated = predicated;
     state.incomplete_candidates = incomplete;
     state.candidates = std::move(candidates);
+    state.transfers = std::move(transfers);
+    state.bad_transfer = bad_transfer;
     state.mesh_uploads = std::move(mesh_uploads);
 }
 
@@ -571,26 +582,10 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                 record_bindings = {mhwi::MeshBinding{vb,vb->generation}, mhwi::MeshBinding{ib,ib->generation}};
                 prefix = view->prefix;
             }
-            if (record ||
-                (!saw_draw && state.pipeline && state.root && state.cbv_writes)) {
-                saw_draw = true;
-                log("draw list=%p pso=%p root=%p reset=%d cbv_writes=%u slot21=0x%llx indices=%u instances=%u start=%u base=%d first=%u\n",
-                    static_cast<void*>(list), static_cast<void*>(state.pipeline), static_cast<void*>(state.root),
-                    state.has_reset, state.cbv_writes, state.parameter21, indices, instances, start, base, first);
-            }
             if (record) {
                 const auto pipeline = metadata<DrawPipeline>(state.pipeline, pipeline_tag);
                 const auto pass = pipeline ? pipeline->pass : mhwi::EquipmentDrawPass::none;
                 const bool sample = sample_draw_log();
-                if (sample)
-                    log("record_binding frame=%llu part=%u lod0=%u physical=%u pass=%d family=%d vb=0x%llx ib=0x%llx prefix=%u stride=%u start=%u count=%u base=%d\n",
-                        frame+1, record_target.first, record_target.second, resource->data.geometry.record,
-                        static_cast<int>(pass), pipeline ? static_cast<int>(pipeline->family) : -1,
-                        state.vertex.BufferLocation, state.index.BufferLocation, prefix, state.vertex.StrideInBytes,
-                        start, indices, base);
-                log("classification pso_seen=%d pass=%d b1=%d addr=0x%llx dsv=0x%llx index=0x%llx b3=0x%llx\n",
-                    pipeline.has_value(), static_cast<int>(pass), static_cast<int>(state.b1.binding().state),
-                    state.b1.binding().address, static_cast<unsigned long long>(state.dsv), state.index.BufferLocation, state.parameter21);
                 if (pass == mhwi::EquipmentDrawPass::none) {
                     if (sample && record->requested)
                         log_pipeline_skip(state, record_target, resource->data.geometry.record, indices,
@@ -598,7 +593,6 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                 } else {
                     PairKey key{state.dsv, state.index.BufferLocation + UINT64(start) * 2, state.parameter21,
                                       state.index.SizeInBytes, state.index.Format};
-                    const auto binding = state.b1.binding();
                     std::shared_ptr<WeightPair> pair;
                     const auto vertices = record_bindings[0].stream.lock();
                     const bool leg_depth = pipeline->family == mhwi::ShaderFamily::leg && pass == mhwi::EquipmentDrawPass::depth;
@@ -609,10 +603,17 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                     const UINT owner_slot = slot5_depth ? 5u : leg_depth ? 12u : 21u;
                     // New slot-12 pairs require proof from both the PSO and the currently bound root.
                     // Legacy depth shaders retain their fallback for roots created before observation.
-                    const bool owner_layout = pipeline->require_verified_root
-                        ? pipeline->model_parameter == owner_slot && state.model_parameter == owner_slot
-                        : state.model_parameter.value_or(pipeline->model_parameter) == owner_slot ||
-                          (!state.model_parameter && pipeline->model_parameter == UINT_MAX && (slot5_depth || leg_depth));
+                    copied::Evidence evidence{};
+                    bool owner_layout;
+                    if (copied::split) {
+                        owner_layout = copied::resolve(state, indices, base, record_target, record->wear,
+                                                       evidence, std::get<2>(key));
+                    } else {
+                        owner_layout = pipeline->require_verified_root
+                            ? pipeline->model_parameter == owner_slot && state.model_parameter == owner_slot
+                            : state.model_parameter.value_or(pipeline->model_parameter) == owner_slot ||
+                              (!state.model_parameter && pipeline->model_parameter == UINT_MAX && (slot5_depth || leg_depth));
+                    }
                     if (sample && record->requested && (!pipeline->record_layout || !owner_layout))
                         log_pipeline_skip(state, record_target, resource->data.geometry.record, indices, &*pipeline,
                                           !pipeline->record_layout ? "unsupported_pipeline" : "unverified_root");
@@ -628,7 +629,7 @@ void STDMETHODCALLTYPE draw(List* list, UINT indices, UINT instances, UINT start
                                                state.vertex.StrideInBytes};
                         }
                     }
-                    state.candidates.push_back({pass, key, binding, std::move(pair), state.recording, false, record_bindings});
+                    state.candidates.push_back({pass, key, std::move(pair), record_bindings, evidence});
                 }
             }
         } catch (const std::bad_alloc&) {
@@ -714,7 +715,7 @@ void clear_submitted_pair(const Candidate& candidate) {
 bool lost_observations = false; // Protected by state_mutex.
 void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const* command_lists) {
     const auto next = Submit::original(queue);
-    static thread_local bool forwarding = false;
+    auto& forwarding = copied::forwarding;
     if (forwarding) {
         next(queue, count, command_lists);
         return;
@@ -725,7 +726,8 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
         const auto it = lists.find(command_lists[i]);
         if (it == lists.end()) continue;
         it->second.last_queue = queue;
-        tracked |= !it->second.candidates.empty() || !it->second.mesh_uploads.empty() || it->second.incomplete_candidates;
+        tracked |= !it->second.transfers.empty() || it->second.bad_transfer ||
+                   !it->second.candidates.empty() || !it->second.mesh_uploads.empty() || it->second.incomplete_candidates;
     }
     lock.unlock();
     if (!tracked) {
@@ -743,17 +745,28 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
     std::array<std::shared_ptr<const unsigned>, pair_capacity> fallback_leases{};
     EnabledSlots enabled{};
     unsigned eligible = 0, selected_count = 0;
-    bool references = false, incomplete = false;
+    bool references = false, incomplete = false, has_copy = false;
     // Only this preparation region may abandon a batch. No GPU command has been submitted yet.
     try {
         for (UINT i = 0; i < count; ++i) {
             const auto it = lists.find(command_lists[i]);
             if (it == lists.end()) continue;
-            const auto& state = it->second;
+            auto& state = it->second;
+            if (copied::split) {
+                if (state.submitted && (!state.candidates.empty() || !state.transfers.empty())) {
+                    incomplete = true;
+                }
+                state.submitted = true;
+                has_copy |= state.bad_transfer || !state.transfers.empty();
+                incomplete |= state.bad_transfer;
+                for (const auto& transfer : state.transfers) copied::capture(queue, transfer);
+            }
             incomplete |= state.incomplete_candidates;
             batch.insert(batch.end(),state.candidates.begin(),state.candidates.end());
             uploads.insert(uploads.end(),state.mesh_uploads.begin(),state.mesh_uploads.end());
         }
+        if (has_copy && incomplete) copied::clear_history();
+        if (has_copy && !batch.empty()) incomplete = true;
         if (!uploads.empty()) matching_uploads.emplace();
         for (const auto& copy : uploads) {
             copy.proof->completion.Reset();
@@ -766,9 +779,10 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
         for (std::size_t i = 0; i < batch.size(); ++i) {
             std::size_t color = 0;
             if (!find_visible_draws(batch, i, color)) continue;
+            if (copied::split && (incomplete || !copied::agrees(queue, batch[i], batch[color]))) continue;
             pairs.emplace_back(i, color);
             const auto& weight = batch[i].weight;
-            if (weight && !draw_belongs_to(std::get<2>(batch[i].key), equipment_owner(weight->part))) {
+            if (!copied::split && weight && !draw_belongs_to(std::get<2>(batch[i].key), equipment_owner(weight->part))) {
                 log_target_skip(weight->target, "owner_mismatch");
                 continue;
             }
@@ -811,6 +825,7 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
             log("inferred target_graphics_queue=%p from native pair\n", static_cast<void*>(queue));
         }
     } catch (const std::bad_alloc&) {
+        if (copied::split) copied::clear_history();
         // Every instrumented draw has an initialized gate, and clears that gate
         // after its two branches. Without an enabling prologue it executes native.
         // Pin every recorded slot until the real submission gets a retirement fence.
@@ -860,10 +875,6 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
     if (control) {
         ID3D12CommandList* prologue = control->list.Get();
         next(queue, 1, &prologue);
-        for (std::size_t i = 0; i < enabled.size() && enabled[i]; ++i) {
-            const auto& [depth, color] = selected[i];
-            batch[depth].applied = batch[color].applied = true;
-        }
     }
 
     next(queue, count, command_lists);
@@ -897,7 +908,6 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
         for (auto [proof, matches] : *matching_uploads) {
             if (!matches) continue;
             proof->completion = upload_done;
-            log("mesh verified address=0x%llx queue=%d\n", proof->address, queue->GetDesc().Type);
         }
     }
     if (control && initialize) predicates_ready = true;
@@ -923,49 +933,6 @@ void STDMETHODCALLTYPE submit(Queue* queue, UINT count, ID3D12CommandList* const
             shape_slots.submitted(*weight->slot, retire);
         }
         if (!control && enabled[0]) log("fallback reason=control_list_unavailable\n");
-    }
-    if (!batch.empty()) {
-        const auto id = ++submission_id;
-        for (const auto& candidate : batch) {
-            const auto [dsv, index, b3, index_size, index_format] = candidate.key;
-            const auto gate = candidate.weight ? predicate_offset(*candidate.weight->slot, candidate.pass) : 0;
-            log("submit_candidate batch=%llu recording=%llu pass=%d dsv=0x%llx index=0x%llx size=%u format=%d b3=0x%llx original_b1=%d instrumented=%d predicate_offset=%llu applied=%d\n",
-                id, candidate.recording, static_cast<int>(candidate.pass), static_cast<unsigned long long>(dsv), index, index_size,
-                static_cast<int>(index_format), b3, static_cast<int>(candidate.b1.state),
-                candidate.weight != nullptr, gate, candidate.applied);
-        }
-        unsigned depth_color_pairs = 0;
-        for (const auto& [depth, color] : pairs) {
-            const auto& c = batch[color];
-            const auto& d = batch[depth];
-            const auto b3 = std::get<2>(c.key);
-            const bool shared = c.weight && c.weight == d.weight;
-            if (shared && !c.weight->record_weights.empty()) {
-                const auto& w = *c.weight;
-                log("record frame=%llu batch=%llu part=%u lod0=%u generation=%llu revision=%llu slot=%u keys=%zu pass=%d applied=%d\n",
-                    frame+1, id, w.part, w.target.second, w.generation, w.revision, *w.slot,
-                    w.record_weights.size(), static_cast<int>(d.pass), c.applied && d.applied);
-                for (size_t k = 0; k < w.record_weights.size(); ++k)
-                    log("record_weight slot=%u key=%zu value=%.9g\n", *w.slot, k, double(w.record_weights[k]));
-            }
-            if (depth == color) continue;
-            ++depth_color_pairs;
-            const auto sampled_weight = [&](std::size_t i) {
-                return shared ? double(c.weight->sampled_weight(i)) : 0.0;
-            };
-            log("pair frame=%llu batch=%llu queue=%p b3=0x%llx original_depth_b1=%d original_color_b1=%d shared=%d applied=%d weight=%.9g weight_b=%.9g weight_c=%.9g weight_d=%.9g index=0x%llx\n",
-                frame + 1, id, static_cast<void*>(queue), b3, static_cast<int>(d.b1.state), static_cast<int>(c.b1.state),
-                shared, c.applied && d.applied,
-                sampled_weight(0), sampled_weight(1), sampled_weight(2), sampled_weight(3), std::get<1>(c.key));
-        }
-        log("submit batch=%llu candidates=%zu pairs=%u eligible=%u\n", id, batch.size(), depth_color_pairs, eligible);
-        if (references && (!control || !enabled[0])) {
-            const char* reason = !target ? "different_queue" :
-                eligible > 1 ? "ambiguous_pairs" : eligible == 0 ? "no_eligible_pair" : "not_enabled";
-            log("submit_fallback batch=%llu reason=%s\n", id, reason);
-        }
-        frame_candidates += static_cast<unsigned>(batch.size());
-        frame_pairs += depth_color_pairs;
     }
 }
 
@@ -997,9 +964,6 @@ void advance_frame() {
         log_author("frame sample", "current wear", "allocation unavailable");
     }
     finish_frame();
-    if (frame_candidates || frame == 1)
-        log("present frame=%llu candidates=%u pairs=%u\n", frame, frame_candidates, frame_pairs);
-    frame_candidates = frame_pairs = 0;
 }
 
 HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* chain, UINT interval, UINT flags) {
@@ -1102,6 +1066,7 @@ HRESULT STDMETHODCALLTYPE create_root(ID3D12Device* device, UINT node, const voi
     if (SUCCEEDED(status) && result && *result) {
         Root* root = nullptr;
         if (SUCCEEDED(static_cast<IUnknown*>(*result)->QueryInterface(IID_PPV_ARGS(&root)))) {
+            if (copied::split) copied::inspect(root, data, length);
             const auto slot = mhwi::vertex_b1_parameter(data, length);
             if (const auto b3 = mhwi::vertex_cbv_parameter(data, length, 3))
                 root->SetPrivateData(model_root_tag, sizeof(*b3), &*b3);
@@ -1161,6 +1126,8 @@ void observe_created_list(List* list, D3D12_COMMAND_LIST_TYPE type, Pipeline* pi
         !required_hook(CopyResource::install(list, copy_resource), object, "CopyResource") ||
         type != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
     const bool installed =
+        (!copied::split || (required_hook(copied::SetHeaps::install(list, copied::heaps), object, "SetDescriptorHeaps") &&
+                           required_hook(copied::SetTable::install(list, copied::table), object, "SetGraphicsRootDescriptorTable"))) &&
         required_hook(SetVertices::install(list, set_vertices), object, "IASetVertexBuffers") &&
         required_hook(Clear::install(list, clear), object, "ClearState") &&
         required_hook(SetPipeline::install(list, set_pipeline), object, "SetPipelineState") &&
@@ -1203,6 +1170,7 @@ bool probe_list(ID3D12Device* device, D3D12_COMMAND_LIST_TYPE type) {
 bool probe_command_lists(ID3D12Device* device) {
     if (!required_hook(CreateList::install(device, create_list), "device", "CreateCommandList")) return false;
     const bool copy = probe_list(device, D3D12_COMMAND_LIST_TYPE_COPY);
+    if (copied::split && !probe_list(device, D3D12_COMMAND_LIST_TYPE_COMPUTE)) return false;
     const bool direct = probe_list(device, D3D12_COMMAND_LIST_TYPE_DIRECT);
     log("startup copy_list_ready=%d direct_list_ready=%d\n", copy, direct);
     return copy && direct;
@@ -1220,6 +1188,17 @@ bool hook_submission_queues(ID3D12Device* device, Queue* swapchain_queue, bool p
     copy_desc.Type = D3D12_COMMAND_LIST_TYPE_COPY;
     const bool copy_hook = SUCCEEDED(device->CreateCommandQueue(&copy_desc, IID_PPV_ARGS(&copy_queue))) &&
         required_hook(Submit::install(copy_queue.Get(), submit), "COPY queue", "ExecuteCommandLists");
+    if (copied::split && submit_hook && copy_hook) {
+        ComPtr<Queue> compute;
+        D3D12_COMMAND_QUEUE_DESC cd{};
+        cd.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+        const bool c = SUCCEEDED(device->CreateCommandQueue(&cd, IID_PPV_ARGS(&compute))) &&
+            Submit::install(compute.Get(), submit) && copied::sync_hooks(compute.Get());
+        const bool d = copied::sync_hooks(control_queue.Get());
+        const bool cp = copied::sync_hooks(copy_queue.Get());
+        const bool sw = !swapchain_queue || copied::sync_hooks(swapchain_queue);
+        if (!required_hook(c && d && cp && sw, "CBModel queues", "Signal/Wait")) return false;
+    }
     log("frame present_hook=%d submit_hook=%d copy_hook=%d\n", present_hook, submit_hook, copy_hook);
     return submit_hook && copy_hook;
 }
@@ -1245,8 +1224,18 @@ void find_model_constants(std::uintptr_t executable, std::uintptr_t wrapper, ID3
     void* mapped{};
     const auto base = ring->GetGPUVirtualAddress();
     D3D12_GPU_VIRTUAL_ADDRESS draw_base{};
-    if (!base || !read_value(wrapper + 0x1080, draw_base) || base != draw_base ||
-        FAILED(ring->Map(0, nullptr, &mapped))) return;
+    if (!base || !read_value(wrapper + 0x1080, draw_base) || !draw_base) return;
+    if (base != draw_base) {
+        if (draw_base % copied::cb_alignment || base % copied::cb_alignment) return;
+        D3D12_HEAP_PROPERTIES props{};
+        if ((base>draw_base ? base-draw_base : draw_base-base)<desc.Width ||
+            FAILED(ring->GetHeapProperties(&props, nullptr)) ||
+            (props.Type != D3D12_HEAP_TYPE_UPLOAD && props.Type != D3D12_HEAP_TYPE_CUSTOM &&
+             props.Type != D3D12_HEAP_TYPE_GPU_UPLOAD)) return;
+    }
+    if (FAILED(ring->Map(0, nullptr, &mapped)) || !mapped) return;
+    copied::draw_base = draw_base;
+    copied::split = base != draw_base;
     model_constants = ring;
     model_constants_base = base;
     model_constants_size = desc.Width;
@@ -1385,14 +1374,24 @@ DWORD WINAPI observe_existing_device(void*) try {
             continue;
         }
         log("CBModel ring size=%llu\n", model_constants_size);
-        tag_startup_root(executable, wrapper, device.Get());
-        startup_depth_identity = startup_depth_root_identity(device.Get());
+        if (!copied::split) {
+            tag_startup_root(executable, wrapper, device.Get());
+            startup_depth_identity = startup_depth_root_identity(device.Get());
+        } else if (!copied::device_hooks(device.Get())) {
+            log("fallback reason=descriptor_hooks_failed\n");
+            return 3;
+        }
         // The game can create its body depth and color pipelines while shape files are loading.
         const bool pipelines = required_hook(CreatePipeline::install(device.Get(), create_pipeline), "device", "CreateGraphicsPipelineState");
+        // On the table path the root layout must be captured even during asset discovery.
+        const auto install_roots = [&] {
+            return required_hook(CreateRoot::install(device.Get(), create_root), "device", "CreateRootSignature");
+        };
+        bool roots = copied::split && install_roots();
         if (!load_equipment_files(plugin)) return 5;
         const bool mesh_resources_hooked = required_hook(CreateCommitted::install(device.Get(), create_committed), "device", "CreateCommittedResource");
-        const bool weight_buffer = !installed_equipment.previews.empty() && startup_root && initialize_weights(device.Get());
-        const bool roots = required_hook(CreateRoot::install(device.Get(), create_root), "device", "CreateRootSignature");
+        const bool weight_buffer = !installed_equipment.previews.empty() && (copied::split || startup_root) && initialize_weights(device.Get());
+        if (!copied::split) roots = install_roots();
         const bool lists_ready = probe_command_lists(device.Get());
         log("metadata pipeline_hook=%d root_hook=%d lists_ready=%d weights_ready=%d\n",
             pipelines, roots, lists_ready, weight_buffer);
@@ -1428,6 +1427,7 @@ DWORD WINAPI observe_existing_device(void*) try {
 BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, LPVOID process_exit) {
     if (reason == DLL_PROCESS_DETACH && process_exit) {
         // The process is ending. Do not call hooked Release from CRT destruction.
+        for (auto& s : copied::signals) s.fence_ref.Detach();
         for (auto& control : controls) control.list.Detach();
     }
     if (reason != DLL_PROCESS_ATTACH) return TRUE;
